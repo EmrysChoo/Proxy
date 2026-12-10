@@ -2,7 +2,7 @@
 #!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。Rex 地址填 http://rex-dav.quark.cn，账号密码任意填。转码播放快又清楚，关转码播原画。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10 v2.10.1
+#!date=2026-12-10 v2.10.2
 #!icon=https://pan.quark.cn/favicon.ico
 
 [Argument]
@@ -47,8 +47,12 @@ rex-dav.quark.cn = 127.0.0.1
 # Rewrite（在核心层跑、比脚本更底层）试试。Cookie 取插件设置里的
 # 网页 Cookie（${web_cookie}），不写死在文件里。只对明文 HTTP 的
 # CDN 请求生效（插件已把直链降级为 HTTP），所以不用装证书。
+# 另删掉 Icy-MetaData（播放器特征头）：复写生效后 302 能播了，但
+# 速度只有约 100KB/s，和 TV 限速一样。网页版直链经插件代理取是快
+# 的，播放器自己取却慢，怀疑 CDN 凭 Icy-MetaData 认出播放器后限速；
+# 删掉它试试（视频不需要这个头，不影响播放）。
 [Rewrite]
-request if ${url} ~= /^https?:\/\/.*\.drive\.quark\.cn\// then request.header.set("Cookie", "${web_cookie}") | request.header.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch") | request.header.set("Referer", "https://pan.quark.cn")
+request if ${url} ~= /^https?:\/\/.*\.drive\.quark\.cn\// then request.header.set("Cookie", "${web_cookie}") | request.header.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch") | request.header.set("Referer", "https://pan.quark.cn") | request.header.del("Icy-MetaData")
 
 [Script]
 http-request ^https?:\/\/rex-dav\.quark\.cn script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,binary-body-mode=true,timeout=60,tag=Quark WebDAV,enable=true,argument=[{transcode},{quality},{tv_token},{web_cookie},{direct302}]
