@@ -2,7 +2,7 @@
 #!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。内置目录缓存与限速保护；转码播放又快又清楚，关掉转码播原画。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10 v2.5.1
+#!date=2026-12-10 v2.5.2
 #!icon=https://pan.quark.cn/favicon.ico
 
 [Argument]
