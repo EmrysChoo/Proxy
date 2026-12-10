@@ -1,5 +1,14 @@
 // rex-quark-webdav.js
-// Version: 2.8.1 (2026-12-10)
+// Version: 2.9.0 (2026-12-10)
+//   2.9.0 - Chunk size 8MB -> 16MB (more buffering per request,
+//           fewer requests, cooler). New "302直链" switch (argument
+//           "direct302", default OFF): when transcoding is OFF and
+//           the switch is ON, original quality returns a 302 to the
+//           download URL instead of proxying — the player fetches
+//           directly from the CDN (no proxy heat, unlimited
+//           buffering). Works only if the CDN header script injects
+//           the Cookie into the player's request, otherwise the CDN
+//           412s; turn the switch off to go back to the proxy.
 //   2.8.1 - Chunk size 1MB -> 8MB. v2.8.0 played, but the phone ran
 //           hot and the speed was mediocre: 1MB chunks mean a script
 //           execution + CDN fetch per megabyte (~1700 requests for a
@@ -874,6 +883,19 @@
     if (stored === '0' || stored === 'false' || stored === 'off') return false;
     return true; // default ON
   }
+  // "302直链" switch (argument "direct302", index 4). Only applies
+  // when transcoding is OFF. ON: original quality is returned as a
+  // 302 to the download URL and the player fetches it directly from
+  // the CDN (no proxy, no chunking, cooler and unlimited buffering).
+  // The web URL is fast but needs a Cookie: it works only if the
+  // CDN header script injects the stored Cookie into the player's
+  // request, otherwise the CDN 412s and playback fails — turn the
+  // switch off to go back to the proxy. Default OFF (proxy).
+  function direct302Enabled() {
+    var v = getArg('direct302', 4);
+    if (v !== undefined) return argBool(v, false);
+    return false; // default OFF
+  }
   function preferredQuality() {
     var v = getArg('quality', 1);
     if (v !== undefined && v !== null) {
@@ -896,12 +918,15 @@
   // the player. Rex cannot do that via a 302: a 302 hands the CDN URL
   // to AVPlayer, whose Range requests then go straight to the CDN
   // (Rex UA, no Cookie) and 412 — the proxy never sees them. So for
-  // original quality (transcoding OFF) this script NEVER returns a
-  // 302: quark.example.com stays the media URL and every request is
+  // original quality (transcoding OFF) the DEFAULT is to never 302:
+  // quark.example.com stays the media URL and every request is
   // answered here — HEAD returns the file headers, a Range request
   // returns that range as a 206, and a plain GET returns the first
   // chunk as a 206 (the player then asks for the following ranges
-  // here). This mirrors OpenList.
+  // here). This mirrors OpenList. (The "302直链" switch is the
+  // exception: when ON, original quality returns a 302 instead —
+  // see handleGet; it works only if the CDN header script injects
+  // the Cookie into the player's request, otherwise it 412s.)
   // BINARY DATA (v2.8.0 fix): the CDN fetch MUST use
   // 'binary-mode': true in the $httpClient options, so the video
   // bytes come back as a Uint8Array. Without it $httpClient returns
@@ -911,17 +936,13 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: 8MB. v2.8.0 used 1MB and playback worked, but the
-  // phone ran hot and the speed was mediocre: 1MB chunks mean a
-  // script execution + CDN fetch per megabyte, so a 1.7GB file is
-  // ~1700 requests and the JS engine never idles. 8MB chunks cut
-  // that to ~210 requests (8x less CPU, much faster). 10MB was the
-  // v2.7.0 size, but that version also had the string-corruption
-  // bug, so its failure does not prove 10MB is too large; 8MB is a
-  // safe step up (under Loon's 10MB macOS body limit, and the iOS
-  // 512KB limit is about the request body the script reads, not
-  // the $done response).
-  var PROXY_CHUNK_MAX = 8388608; // 8MB
+  // CHUNK SIZE: 16MB. v2.8.1 used 8MB; the phone ran cool but the
+  // player could not buffer far ahead (8MB is only a few seconds of
+  // video). 16MB doubles the buffer per request (~85 requests for a
+  // 1.7GB file) and is still well under Loon's 10MB macOS body
+  // limit; the iOS 512KB limit is about the request body the script
+  // reads, not the $done response.
+  var PROXY_CHUNK_MAX = 16777216; // 16MB
   function parseRange(rangeRaw, fileSize) {
     var m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeRaw || '').trim());
     if (!m) return null;
@@ -992,14 +1013,28 @@
       respond(302, { 'Location': dl }, '');
       return;
     }
-    // Original quality (transcoding OFF): NEVER a 302 (see above).
-    // The web API download URL is FAST and original (same as the
-    // Quark App and OpenList); fall back to the TV download URL
-    // (original, slow, ~100KB/s — the throttle is tied to the TV
-    // URL itself, not the User-Agent). HEAD returns the file
-    // headers directly; a Range request returns that range as a
-    // 206; a plain GET returns the first chunk as a 206, and the
-    // player then asks for the following ranges here.
+    // Original quality (transcoding OFF).
+    // "302直链" ON: return a 302 to the download URL and let the
+    // player fetch it directly from the CDN (no proxy, no chunking,
+    // cooler, unlimited buffering). Web URL first (fast), TV URL if
+    // the web URL is unavailable. Note the web URL needs a Cookie:
+    // if the CDN header script does not inject it into the
+    // player's request, the CDN 412s — turn the switch off to go
+    // back to the proxy. "302直链" OFF (default): proxy (see below).
+    if (direct302Enabled()) {
+      var dl302 = await webDownload(res.fid);
+      if (!dl302) dl302 = await tvDownload(res.fid);
+      if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
+      respond(302, { 'Location': dl302 }, '');
+      return;
+    }
+    // Proxy (default for original quality). The web API download URL
+    // is FAST and original (same as the Quark App and OpenList);
+    // fall back to the TV download URL (original, slow, ~100KB/s —
+    // the throttle is tied to the TV URL itself, not the User-Agent).
+    // HEAD returns the file headers directly; a Range request returns
+    // that range as a 206; a plain GET returns the first chunk as a
+    // 206, and the player then asks for the following ranges here.
     var fileSize = res.item.s ? Number(res.item.s) : 0;
     if (!fileSize || fileSize <= 0) {
       // Cannot proxy without a known size: fall back to the old 302.
