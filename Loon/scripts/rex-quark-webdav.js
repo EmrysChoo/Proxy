@@ -1,5 +1,10 @@
 // rex-quark-webdav.js
-// Version: 2.2.2 (2026-12-10)
+// Version: 2.2.3 (2026-12-10)
+//   2.2.3 - /dav subfolders work correctly: /dav/子文件夹 mounts that
+//           folder. The "/dav" prefix is now skipped during path
+//           resolution but kept in PROPFIND hrefs, so the hrefs match
+//           the URL Rex actually mounted (previously hrefs dropped the
+//           prefix, which could confuse Rex when mounting a subfolder).
 //   2.2.2 - Support a /dav base path: Rex can mount either
 //           http://quark.example.com or http://quark.example.com/dav.
 //           A leading "/dav" segment is stripped, so both map to the
@@ -558,28 +563,30 @@
 
   // ---------- path resolution ----------
   // Optional base path: Rex can mount either http://quark.example.com
-  // or http://quark.example.com/dav — a leading "/dav" segment is
-  // stripped so both map to the Quark root. Change DAV_PREFIX to use
-  // a different base path.
+  // or http://quark.example.com/dav (and any subfolder under either,
+  // e.g. /dav/子文件夹). A leading "/dav" segment is skipped when
+  // resolving the Quark path, but it is kept in the segments so the
+  // PROPFIND hrefs match the URL Rex actually mounted. Change
+  // DAV_PREFIX to use a different base path.
   var DAV_PREFIX = 'dav';
   function parsePath(path) {
     var p = String(path || '').split('?')[0].split('#')[0];
     var segs = p.split('/').filter(function (s) { return s.length > 0; });
-    segs = segs.map(function (s) {
+    return segs.map(function (s) {
       try { return decodeURIComponent(s); } catch (e) { return s; }
     });
-    if (segs.length > 0 && segs[0] === DAV_PREFIX) segs = segs.slice(1);
-    return segs;
   }
 
   async function resolvePath(pathSegs) {
+    var segs = pathSegs;
+    if (segs.length > 0 && segs[0] === DAV_PREFIX) segs = segs.slice(1);
     var curFid = '0';
     var cur = { f: '0', n: '', d: 1, s: 0, t: 0 };
-    for (var i = 0; i < pathSegs.length; i++) {
+    for (var i = 0; i < segs.length; i++) {
       var items = await getListing(curFid);
       var found = null;
       for (var j = 0; j < items.length; j++) {
-        if (items[j].n === pathSegs[i]) { found = items[j]; break; }
+        if (items[j].n === segs[i]) { found = items[j]; break; }
       }
       if (!found) return null;
       cur = found;
