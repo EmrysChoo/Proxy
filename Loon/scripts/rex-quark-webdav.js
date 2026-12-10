@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.11.4 (2026-12-10)
+// Version: 2.11.5 (2026-12-10)
+//   2.11.5 - Faster startup (302-OFF proxy): a plain GET (the
+//           player's first request, no Range) now returns only
+//           the first 2MB instead of a full 8MB chunk, so the
+//           player gets its first bytes much sooner. Following
+//           Range requests are still 8MB. Also caches the web
+//           download URL in memory for 5 minutes per file, so
+//           seeking and continuous playback skip the extra API
+//           round trip on every range request.
 //   2.11.4 - Revert the chunk size from 16MB back to 8MB. 16MB
 //           (v2.9.0) was never cleanly confirmed to play; with
 //           v2.11.3 the player now spins then fails on 302-OFF.
@@ -229,6 +237,8 @@
   // ---------- config ----------
   var CACHE_TTL_MS = 10 * 60 * 1000;          // listing cache TTL (10 min)
   var CACHE_PREFIX = 'qv:cache:';
+  var DL_URL_CACHE = {};                       // in-memory download-URL cache, keyed by fid
+  var DL_URL_TTL_MS = 5 * 60 * 1000;           // download-URL cache TTL (5 min; the signed URL lives much longer)
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
@@ -689,6 +699,9 @@
   // what matters, not the scheme.
   async function webDownload(fid) {
     if (!WEB_COOKIE) return null;
+    var now = Date.now();
+    var cached = DL_URL_CACHE[String(fid)];
+    if (cached && cached.url && (now - cached.t) < DL_URL_TTL_MS) return cached.url;
     try {
       var r = await httpReq('post', {
         url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
@@ -705,6 +718,7 @@
       var url = j && j.data && j.data[0] && j.data[0].download_url;
       if (!url) return null;
       if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
+      DL_URL_CACHE[String(fid)] = { url: url, t: now };
       return url;
     } catch (e) { return null; }
   }
@@ -1001,6 +1015,12 @@
   // $done response body is size-limited, and 16MB likely exceeds
   // it on iOS. 8MB played fine in v2.8.1, so back to 8MB.
   var PROXY_CHUNK_MAX = 8388608; // 8MB
+  // FIRST CHUNK: a plain GET (no Range, the player's first request)
+  // returns only the first 2MB instead of a full 8MB chunk, so the
+  // player gets its first bytes much sooner and starts playing
+  // faster. The player then asks for the following ranges here
+  // (8MB each). 2MB is plenty for the file header / moov.
+  var FIRST_CHUNK_MAX = 2097152; // 2MB
   function parseRange(rangeRaw, fileSize) {
     var m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeRaw || '').trim());
     if (!m) return null;
@@ -1117,7 +1137,7 @@
     async function tryUrl(dl) {
       if (!dl) return false;
       if (rangeRaw) return proxyRange(dl, rangeRaw, res.item);
-      var end = Math.min(PROXY_CHUNK_MAX - 1, fileSize - 1);
+      var end = Math.min(FIRST_CHUNK_MAX - 1, fileSize - 1);
       if (end < 0) return false;
       return proxyBytes(dl, 0, end, res.item);
     }
