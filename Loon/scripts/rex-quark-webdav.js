@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.1.1 (2026-12-10)
+// Version: 2.2.0 (2026-12-10)
+//   2.2.0 - Playback now uses the TV 'streaming' URL first (transcoded,
+//           FAST, reliable via 302) and falls back to the TV 'download'
+//           URL (original, reliable but ~100KB/s). The web API download
+//           URL is dropped: it needs a Cookie header Rex does not reliably
+//           send on a 302, so it fails with 412 (verified in packet
+//           captures). No Cookie is needed anymore; the password is just
+//           the TV token "<access>|<refresh>". Listing still uses the TV
+//           API.
 //   2.1.1 - Fix web API playback failing with 412: the CDN returns 412
 //           over plain HTTP (the Cookie is only sent over HTTPS). Force
 //           the web download URL to HTTPS. An HTTPS fetch with the Cookie
@@ -456,7 +464,27 @@
     return items;
   }
 
+  // TV streaming URL (transcoded, FAST). The TV API 'streaming' method
+  // returns a video_info list; take the first URL that is present.
+  // Unlike the TV 'download' URL (~100KB/s) and the web API download URL
+  // (needs a Cookie header Rex does not reliably send on a 302 -> 412),
+  // the streaming URL is a signed public URL on a streaming-optimized CDN
+  // that works as a plain 302 and plays smoothly. It is transcoded, not
+  // the original file, but it is the only fast and reliable playback path.
+  async function tvStreaming(fid) {
+    var j = await tvRequest('GET', '/file', {
+      method: 'streaming', group_by: 'source', fid: String(fid),
+      resolution: 'low,normal,high,super,2k,4k', support: 'dolby_vision'
+    });
+    var infos = (j && j.data && j.data.video_info) || [];
+    for (var i = 0; i < infos.length; i++) {
+      if (infos[i] && infos[i].url) return infos[i].url;
+    }
+    return null;
+  }
+
   // Original-file download URL (no size limit, unlike the web API).
+  // Reliable via 302 but throttled to ~100KB/s, so it is only a fallback.
   async function tvDownload(fid) {
     var j = await tvRequest('GET', '/file', {
       method: 'download', group_by: 'source', fid: String(fid),
@@ -652,11 +680,13 @@
     var res = await resolvePath(pathSegs);
     if (!res) { fail(404, 'Not Found'); return; }
     if (res.item.d === 1) { fail(405, 'This is a folder'); return; }
-    // Playback: try the web API download URL first (FAST, like the Quark
-    // App and OpenList), fall back to the TV API download URL (works but
-    // throttled to ~100KB/s). Both are original quality. The URL is a
-    // signed public URL; Rex follows the 302 to it directly.
-    var dl = await webDownload(res.fid);
+    // Playback: try the TV streaming URL first (transcoded, FAST, reliable
+    // via 302). Fall back to the TV download URL (original file, reliable
+    // via 302 but throttled to ~100KB/s). The web API download URL is NOT
+    // used: it needs a Cookie header that Rex does not reliably send when
+    // following a 302, so it fails with 412. Both TV URLs are signed public
+    // URLs; Rex follows the 302 to them directly.
+    var dl = await tvStreaming(res.fid);
     if (!dl) dl = await tvDownload(res.fid);
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
     respond(302, { 'Location': dl }, '');
