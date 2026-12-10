@@ -2,11 +2,11 @@
 #!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。内置目录缓存与限速保护；转码播放又快又清楚，关掉转码播原画。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10 v2.4.1
+#!date=2026-12-10 v2.4.2
 #!icon=https://pan.quark.cn/favicon.ico
 
 [Argument]
-transcode = switch,true,type=boolean,tag=转码播放,desc=开启：播放转码流（快、最高清晰度）。关闭：播放原画（网页版直链，快；需 MITM 和 Cookie，不行会回落到 TV 原画，约100KB/s）
+transcode = switch,true,type=boolean,tag=转码播放,desc=开启：播放转码流（快、最高清晰度）。关闭：播放原画（TV 直链，Loon 会把请求改成夸克自己的 UA，看能不能绕过约100KB/s 的限速）
 quality = select,自动最高,4k,2k,super,high,normal,low,tag=转码清晰度,desc=转码时用的清晰度。自动最高：用能播的最清楚的；选定一个：有就用那个，没有就用最清楚的
 
 # 夸克网盘 Rex 挂载
@@ -18,17 +18,16 @@ quality = select,自动最高,4k,2k,super,high,normal,low,tag=转码清晰度,de
 #    http://quark.example.com/dav，两个地址都指向夸克根目录），
 #    也可以直接挂某个子文件夹，如 http://quark.example.com/dav/子文件夹。
 #    密码填 TV token（夸克 App 扫码登录后得到，格式为
-#    access_token|refresh_token）。想播原画时，密码后面再加一段夸克
-#    网页 Cookie，用 | 隔开（格式为 access_token|refresh_token|Cookie），
-#    Cookie 从电脑浏览器 drive.quark.cn 的请求头里复制。
+#    access_token|refresh_token）。
 # 3. 在 Rex 中刮削媒体库。首次刮削较慢，之后走缓存会快很多；如未刮全，
 #    等几分钟后再次刮削即可。
 #
 # 说明：
 # - 只读：Rex 内不可删除、上传或改名。
 # - 转码开关：插件设置里有“转码播放”开关。开启（默认）播放转码流，
-#   又快又是最清楚的；关闭则播放原画：先走网页版直链（快，需 Cookie，
-#   不用装 MITM 证书），不行再走 TV 原画（慢，约 100KB/s）。
+#   又快又是最清楚的；关闭则播放原画（TV 直链，Loon 会把请求改成
+#   夸克自己的 UA，看能不能绕过约 100KB/s 的限速；不用 Cookie、
+#   不用装 MITM 证书）。
 # - 目录列表缓存 10 分钟，刮削带限速保护。
 # - 仅本机有效，Loon 关闭后 Rex 无法连接。
 
@@ -42,7 +41,7 @@ DOMAIN-SUFFIX,drive.quark.cn,DIRECT
 DOMAIN-SUFFIX,pds.quark.cn,DIRECT
 DOMAIN-SUFFIX,quark.cn,DIRECT
 
-# MITM（可选）：原画直链默认走明文 HTTP，不用装证书也能补 Cookie。
+# MITM（可选）：原画直链默认走明文 HTTP，不用装证书也能改 UA。
 # 如果以后改回 HTTPS，这里已把夸克下载域名加入 MITM 列表。
 [Mitm]
 hostname = *.drive.quark.cn
