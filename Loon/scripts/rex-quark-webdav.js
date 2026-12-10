@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.1.0 (2026-12-10)
+// Version: 2.1.1 (2026-12-10)
+//   2.1.1 - Fix web API playback failing with 412: the CDN returns 412
+//           over plain HTTP (the Cookie is only sent over HTTPS). Force
+//           the web download URL to HTTPS. An HTTPS fetch with the Cookie
+//           returns 200 with the video.
 //   2.1.0 - Fast playback via the web API (like the Quark App and
 //           OpenList). The TV API download URL is throttled to ~100KB/s,
 //           while the web API download URL is fast. Playback now tries
@@ -466,6 +470,8 @@
   // Cookie. Returns null on any failure (e.g. size limit code 23018, or
   // an expired Cookie) so the caller can fall back to the TV API.
   // The returned URL is a signed URL; Rex follows the 302 to it directly.
+  // Force HTTPS: the CDN returns 412 over plain HTTP (the Cookie is only
+  // sent over HTTPS), and an HTTPS fetch with the Cookie returns 200.
   async function webDownload(fid) {
     if (!WEB_COOKIE) return null;
     try {
@@ -482,7 +488,9 @@
       });
       var j = safeJson(r.body);
       var url = j && j.data && j.data[0] && j.data[0].download_url;
-      return url || null;
+      if (!url) return null;
+      if (url.indexOf('http://') === 0) url = 'https://' + url.slice(7);
+      return url;
     } catch (e) { return null; }
   }
 
