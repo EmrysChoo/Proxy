@@ -1,44 +1,41 @@
 #!name=夸克网盘Rex挂载
-#!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。内置目录缓存与限速保护；转码播放又快又清楚，关掉转码播原画。
+#!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。Rex 地址填 http://quark.example.com，账号密码任意填。转码播放快又清楚，关转码播原画。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10 v2.8.1
+#!date=2026-12-10 v2.9.0
 #!icon=https://pan.quark.cn/favicon.ico
 
 [Argument]
-transcode = switch,true,type=boolean,tag=转码播放,desc=开启：播放转码流（快、最高清晰度）。关闭：播放原画（网页版直链，快，需 Cookie；不行会回落到 TV 原画，约100KB/s）
-quality = select,自动最高,4k,2k,super,high,normal,low,tag=转码清晰度,desc=转码时用的清晰度。自动最高：用能播的最清楚的；选定一个：有就用那个，没有就用最清楚的
-tv_token = input,"",type=string,tag=TV Token,desc=夸克 TV 登录凭证，格式 access_token|refresh_token（扫码登录后得到）。填在这里，Rex 密码随便填什么都行
-web_cookie = input,"",type=string,tag=网页 Cookie,desc=夸克网页 Cookie（播原画用，从电脑浏览器 drive.quark.cn 的请求头里复制）。会过期，失效了要重新复制
+transcode = switch,true,type=boolean,tag=转码播放,desc=开：播转码流，又快又清楚。关：播原画
+quality = select,自动最高,4k,2k,super,high,normal,low,tag=转码清晰度,desc=转码时的清晰度，默认自动最高
+direct302 = switch,false,type=boolean,tag=302直链,desc=只对原画生效。开：302 直链，播放器自己取，省电不发烫；可能被拒，拒了就关掉。关：插件代理（默认）
+tv_token = input,"",type=string,tag=TV Token,desc=扫码登录得到的 access_token|refresh_token
+web_cookie = input,"",type=string,tag=网页 Cookie,desc=播原画用，从电脑浏览器 drive.quark.cn 请求头复制，会过期
 
 # 夸克网盘 Rex 挂载
 # 将夸克网盘映射为本地 WebDAV，供 Rex 挂载刮削与播放，无需中间服务器。
 #
 # 使用方法：
 # 1. 导入本插件并启用，确保 Loon 的 VPN 已开启。
-# 2. 在 Loon 的插件设置里填好凭证：
-#    - TV Token：夸克 App 扫码登录后得到的 access_token|refresh_token。
-#    - 网页 Cookie：播原画用的，从电脑浏览器 drive.quark.cn 的请求头
-#      里复制（会过期，失效了要重新复制；不填的话原画走 TV 直链，
-#      约 100KB/s）。
+# 2. 在插件设置里填好凭证：TV Token（扫码登录后得到）、网页 Cookie
+#    （播原画用，从电脑浏览器 drive.quark.cn 的请求头里复制，会过期）。
 # 3. Rex 添加 WebDAV 来源：地址 http://quark.example.com（或
-#    http://quark.example.com/dav，两个地址都指向夸克根目录），
-#    也可以直接挂某个子文件夹，如 http://quark.example.com/dav/子文件夹。
-#    用户名随便填，密码随便填什么都行（凭证在插件设置里，不用放这里）。
-# 4. 在 Rex 中刮削媒体库。首次刮削较慢，之后走缓存会快很多；如未刮全，
-#    等几分钟后再次刮削即可。
+#    http://quark.example.com/dav，也可挂某个子文件夹，如
+#    http://quark.example.com/dav/子文件夹）。用户名、密码任意填。
+# 4. 在 Rex 中刮削媒体库。首次刮削较慢，之后走缓存会快很多。
 #
 # 说明：
 # - 只读：Rex 内不可删除、上传或改名。
-# - 转码开关：插件设置里有“转码播放”开关。开启（默认）播放转码流，
-#   又快又是最清楚的；关闭则播放原画：先走网页版直链（快，需 Cookie），
-#   不行再走 TV 原画（慢，约 100KB/s）。注意：TV 原画链接本身就被
-#   夸克限速，改 UA 也绕不过去，只有网页版直链是快的。
+# - 转码播放（默认开）：播转码流，又快又清楚。关掉则播原画：先走
+#   网页版直链（快，需 Cookie），不行再走 TV 原画（慢，约 100KB/s）。
+# - 302直链（只对原画生效）：开，原画走 302 直链，播放器自己去取，
+#   省电不发烫、缓冲不限；但网页版地址可能被拒（412），拒了就关掉
+#   用代理。关（默认），原画走插件代理。
 # - 目录列表缓存 10 分钟，刮削带限速保护。
-# - 仅本机有效，Loon 关闭后 Rex 无法连接。
+# - 仅本机有效，Loon 关闭后 Rex 无法连接.
 
 [Script]
-http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,binary-body-mode=true,timeout=60,tag=Quark WebDAV,enable=true,argument=[{transcode},{quality},{tv_token},{web_cookie}]
+http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,binary-body-mode=true,timeout=60,tag=Quark WebDAV,enable=true,argument=[{transcode},{quality},{tv_token},{web_cookie},{direct302}]
 http-request ^https?:\/\/.*\.drive\.quark\.cn script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-cdn-headers.js,requires-body=false,timeout=30,tag=Quark CDN Headers,enable=true
 
 # 播放时 Rex 直连夸克 CDN，强制 DIRECT，避免代理导致限速。
