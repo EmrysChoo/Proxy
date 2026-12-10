@@ -1,22 +1,31 @@
 // rex-quark-webdav.js
-// Version: 1.3.0 (2026-12-10)
-//   1.3.0 - Playback headers copied from OpenList's quark driver:
-//           Quark desktop client User-Agent + Referer pan.quark.cn +
-//           cookie on every Quark API call and on the media request.
-//           Reverted GET/HEAD from 302 back to a request rewrite: a 302
-//           makes Rex fetch the CDN URL without the cookie, and Quark's
-//           CDN requires it. (v1.2.0's 302 loaded 3s then failed.)
+// Version: 2.0.0 (2026-12-10)
+//   2.0.0 - Switched from the Quark web API to the Quark TV API.
+//           The web API could not play in Rex through Loon: a request
+//           rewrite fails immediately in Loon, and a 302 makes Rex fetch
+//           the CDN URL without the cookie (the web CDN requires it).
+//           The TV API returns an original-file download URL that works
+//           as a plain 302 (verified: HEAD returns 200 with the full
+//           file size, no auth headers needed) and has no download size
+//           limit, so large files play in original quality, not a
+//           transcoded stream. Auth is a TV access_token + refresh_token
+//           from a QR login (scan with the Quark App); paste them as the
+//           WebDAV password as "<access_token>|<refresh_token>". The
+//           script stores them in $persistentStore and refreshes the
+//           access token automatically when it expires.
+//   1.3.0 - Playback headers copied from OpenList's quark driver.
 //   1.2.0 - GET/HEAD returned a 302 redirect to Quark's signed URL.
 //   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer.
 //   1.0.0 - First version (web API; large files fall back to video-play).
 // Loon http-request script: Quark drive as a read-only WebDAV server for Rex.
 // Rex adds a WebDAV source at http://quark.example.com (any username,
-// password = Quark web cookie). Loon intercepts those requests and this
-// script answers them by calling Quark's web API (drive.quark.cn).
+// password = TV token "<access_token>|<refresh_token>"). Loon intercepts
+// those requests and this script answers them by calling Quark's TV API
+// (open-api-drive.quark.cn), the same API quarkDav used.
 //
 // No MITM is needed: the fake host is plain http, and the Quark API calls
-// are made by Loon's $httpClient directly. Playback works by rewriting
-// Rex's GET to Quark's download URL (the cookie travels with the rewrite).
+// are made by Loon's $httpClient directly. Playback is a 302 redirect to
+// the TV download URL (original file, no size limit).
 //
 // Read-only: OPTIONS / PROPFIND / GET / HEAD only. Everything else -> 405.
 
@@ -26,24 +35,35 @@
   // ---------- config ----------
   var CACHE_TTL_MS = 10 * 60 * 1000;          // listing cache TTL (10 min)
   var CACHE_PREFIX = 'qv:cache:';
-  var CK_KEY = 'quark-ck';
+  var TV_AT_KEY = 'qv:tv:at';                 // TV access token
+  var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
+  var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
   var NOTIFY_KEY = 'qv:notify401:';
-  var NOTIFY_THROTTLE_MS = 60 * 60 * 1000;   // notify about an expired cookie at most once an hour
+  var NOTIFY_THROTTLE_MS = 60 * 60 * 1000;   // notify about an expired token at most once an hour
   var MAX_ENTRIES = 10000;                    // cap for Depth: infinity responses
   var MAX_DEPTH = 20;                         // cap for Depth: infinity walk
   var WALK_DEADLINE_MS = 40000;               // stop starting new folder fetches after this
   var WALK_CONCURRENCY = 10;
   var HTTP_TIMEOUT_MS = 8000;
 
-  // Quark client identity, copied from OpenList's quark driver
-  // (drivers/quark_uc/meta.go + util.go). Quark's download CDN requires
-  // the Quark desktop client UA and Referer pan.quark.cn; a generic
-  // browser UA, Referer drive.quark.cn, or Rex's own UA is rejected.
-  var QUARK_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
-  var QUARK_REFERER = 'https://pan.quark.cn';
+  // Quark TV API identity (same values quarkDav used).
+  var TV_API = 'https://open-api-drive.quark.cn';
+  var TV_CODE_API = 'http://api.extscreen.com/quarkdrive';
+  var TV_CLIENT_ID = 'd3194e61504e493eb6222857bccfed94';
+  var TV_SIGN_KEY = 'kw2dvtd7p4t3pjl2d9ed9yc8yej8kw2d';
+  var TV_APP_VER = '1.5.6';
+  var TV_CHANNEL = 'CP';
+  var TV_DEVICE = {
+    deviceBrand: 'Xiaomi', platform: 'tv', deviceName: 'M2004J7AC',
+    deviceModel: 'M2004J7AC', buildDevice: 'M2004J7AC', buildProduct: 'M2004J7AC',
+    deviceGpu: 'Adreno (TM) 550', activityRect: '{}',
+    userAgent: 'Mozilla/5.0 (Linux; U; Android 13; zh-cn; M2004J7AC Build/UKQ1.231108.001) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1'
+  };
 
-  // Current cookie for this run (set in handle(), refreshed from Set-Cookie).
-  var CK = null;
+  // Current TV auth for this run (set in handle()).
+  var TV_AT = null;   // access token
+  var TV_RT = null;   // refresh token
+  var TV_DEV = null;  // device id
 
   // ---------- small helpers ----------
   function log() {
@@ -74,17 +94,142 @@
     return null;
   }
 
-  // Headers OpenList sends on every Quark API call (and on the media
-  // request): the cookie, the Quark desktop client UA, and Referer
-  // pan.quark.cn. The download CDN checks these.
-  function quarkHeaders() {
-    return {
-      cookie: CK,
-      'content-type': 'application/json',
-      'Accept': 'application/json, text/plain, */*',
-      'Referer': QUARK_REFERER,
-      'User-Agent': QUARK_UA
-    };
+  // ---------- UTF-8 encode (Loon has no TextEncoder) ----------
+  function utf8Bytes(str) {
+    var s = String(str);
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) { out.push(0xc0 | (c >> 6)); out.push(0x80 | (c & 0x3f)); }
+      else if (c < 0xd800 || c >= 0xe000) {
+        out.push(0xe0 | (c >> 12)); out.push(0x80 | ((c >> 6) & 0x3f)); out.push(0x80 | (c & 0x3f));
+      } else {
+        i++;
+        var c2 = s.charCodeAt(i);
+        var cp = 0x10000 + (((c & 0x3ff) << 10) | (c2 & 0x3ff));
+        out.push(0xf0 | (cp >> 18)); out.push(0x80 | ((cp >> 12) & 0x3f));
+        out.push(0x80 | ((cp >> 6) & 0x3f)); out.push(0x80 | (cp & 0x3f));
+      }
+    }
+    return out;
+  }
+  function bytesToHex(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += ('0' + (bytes[i] & 0xff).toString(16)).slice(-2);
+    return out;
+  }
+  function randomHex(byteLen) {
+    var out = '';
+    var chars = '0123456789abcdef';
+    for (var i = 0; i < byteLen * 2; i++) out += chars.charAt(Math.floor(Math.random() * 16));
+    return out;
+  }
+
+  // ---------- MD5 (pure JS; Loon has no crypto) ----------
+  // Needed by the Quark TV signature (req_id = md5(deviceID + timestamp)).
+  // Standard implementation, verified against Node's crypto.
+  var MD5_S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+  ];
+  var MD5_K = [];
+  for (var _i = 0; _i < 64; _i++) MD5_K.push(Math.floor(Math.abs(Math.sin(_i + 1)) * 4294967296));
+  function md5Hex(str) {
+    var src = utf8Bytes(str);
+    var len = src.length;
+    var total = Math.ceil((len + 9) / 64) * 64;
+    var buf = new Array(total);
+    for (var i = 0; i < total; i++) buf[i] = 0;
+    for (var j = 0; j < len; j++) buf[j] = src[j];
+    buf[len] = 0x80;
+    var bitLen = len * 8;
+    // little-endian 64-bit length at the end
+    buf[total - 8] = bitLen & 0xff; buf[total - 7] = (bitLen >>> 8) & 0xff;
+    buf[total - 6] = (bitLen >>> 16) & 0xff; buf[total - 5] = (bitLen >>> 24) & 0xff;
+    var hi = Math.floor(bitLen / 4294967296);
+    buf[total - 4] = hi & 0xff; buf[total - 3] = (hi >>> 8) & 0xff;
+    buf[total - 2] = (hi >>> 16) & 0xff; buf[total - 1] = (hi >>> 24) & 0xff;
+    function rotl(x, n) { return ((x << n) | (x >>> (32 - n))) >>> 0; }
+    function add32(a, b) { return (a + b) >>> 0; }
+    var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (var off = 0; off < total; off += 64) {
+      var m = new Array(16);
+      for (var k = 0; k < 16; k++) {
+        m[k] = (buf[off + k * 4] | (buf[off + k * 4 + 1] << 8) | (buf[off + k * 4 + 2] << 16) | (buf[off + k * 4 + 3] << 24)) >>> 0;
+      }
+      var A = a0, B = b0, C = c0, D = d0;
+      for (var t = 0; t < 64; t++) {
+        var F, g;
+        if (t < 16) { F = (B & C) | ((~B) & D); g = t; }
+        else if (t < 32) { F = (D & B) | ((~D) & C); g = (5 * t + 1) % 16; }
+        else if (t < 48) { F = B ^ C ^ D; g = (3 * t + 5) % 16; }
+        else { F = C ^ (B | (~D)); g = (7 * t) % 16; }
+        F = add32(add32(add32(F, A), MD5_K[t]), m[g]);
+        A = D; D = C; C = B;
+        B = add32(B, rotl(F, MD5_S[t]));
+      }
+      a0 = add32(a0, A); b0 = add32(b0, B); c0 = add32(c0, C); d0 = add32(d0, D);
+    }
+    function wHex(w) {
+      return bytesToHex([(w & 0xff), (w >>> 8) & 0xff, (w >>> 16) & 0xff, (w >>> 24) & 0xff]);
+    }
+    return wHex(a0) + wHex(b0) + wHex(c0) + wHex(d0);
+  }
+
+  // ---------- SHA-256 (pure JS; Loon has no Web Crypto) ----------
+  // Needed by the Quark TV signature (x-pan-token). Standard FIPS 180-4,
+  // verified against Node's crypto.
+  function sha256Hex(str) {
+    var K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+    function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+    function add32(a, b) { return (a + b) >>> 0; }
+    var bytes = utf8Bytes(str);
+    var bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    var hi = Math.floor(bitLen / 4294967296);
+    var lo = bitLen >>> 0;
+    bytes.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff);
+    bytes.push((lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff);
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    for (var off = 0; off < bytes.length; off += 64) {
+      var w = new Array(64);
+      for (var t = 0; t < 16; t++) {
+        w[t] = (bytes[off + t * 4] << 24) | (bytes[off + t * 4 + 1] << 16) | (bytes[off + t * 4 + 2] << 8) | bytes[off + t * 4 + 3];
+      }
+      for (var t2 = 16; t2 < 64; t2++) {
+        var s0 = rotr(w[t2 - 15], 7) ^ rotr(w[t2 - 15], 18) ^ (w[t2 - 15] >>> 3);
+        var s1 = rotr(w[t2 - 2], 17) ^ rotr(w[t2 - 2], 19) ^ (w[t2 - 2] >>> 10);
+        w[t2] = add32(add32(add32(w[t2 - 16], s0), w[t2 - 7]), s1);
+      }
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (var t3 = 0; t3 < 64; t3++) {
+        var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        var ch = (e & f) ^ ((~e) & g);
+        var temp1 = add32(add32(add32(add32(h, S1), ch), K[t3]), w[t3]);
+        var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var temp2 = add32(S0, maj);
+        h = g; g = f; f = e; e = add32(d, temp1); d = c; c = b; b = a; a = add32(temp1, temp2);
+      }
+      h0 = add32(h0, a); h1 = add32(h1, b); h2 = add32(h2, c); h3 = add32(h3, d);
+      h4 = add32(h4, e); h5 = add32(h5, f); h6 = add32(h6, g); h7 = add32(h7, h);
+    }
+    function hex(n) { return ('00000000' + (n >>> 0).toString(16)).slice(-8); }
+    return hex(h0) + hex(h1) + hex(h2) + hex(h3) + hex(h4) + hex(h5) + hex(h6) + hex(h7);
   }
 
   // ---------- base64 decode (pure JS; Loon has no atob) ----------
@@ -104,42 +249,24 @@
     return out;
   }
 
-  // ---------- cookie storage ----------
-  function readCookie() {
-    try { return $persistentStore.read(CK_KEY) || null; } catch (e) { return null; }
+  // ---------- TV token storage ----------
+  function storeRead(key) {
+    try { return $persistentStore.read(key) || null; } catch (e) { return null; }
   }
-  function storeCookie(v) {
-    try { $persistentStore.write(v, CK_KEY); } catch (e) {}
+  function storeWrite(key, v) {
+    try { $persistentStore.write(v, key); } catch (e) {}
   }
   function notifyOnce401() {
     try {
-      var last = parseInt($persistentStore.read(NOTIFY_KEY) || '0', 10) || 0;
+      var last = parseInt(storeRead(NOTIFY_KEY) || '0', 10) || 0;
       if (Date.now() - last < NOTIFY_THROTTLE_MS) return;
-      $persistentStore.write(String(Date.now()), NOTIFY_KEY);
-      $notification.post('Quark WebDAV', 'Cookie 已过期', '请在 Rex 的 WebDAV 密码里更新夸克 Cookie。');
+      storeWrite(NOTIFY_KEY, String(Date.now()));
+      $notification.post('Quark WebDAV', 'TV 登录已过期', '请重新扫码登录，把新的 token 粘贴到 Rex 的 WebDAV 密码里。');
     } catch (e) {}
   }
 
-  // Keep the session fresh: if Quark answers with Set-Cookie, update the
-  // stored cookie (replace the same-named pair, or append it).
-  function refreshCookieFromHeaders(headers) {
-    var sc = headerValue(headers, 'set-cookie');
-    if (!sc || !CK) return;
-    var pair = String(sc).split(';')[0].trim();
-    if (!pair || pair.indexOf('=') < 0) return;
-    var name = pair.split('=')[0];
-    var parts = CK.split(';').map(function (p) { return p.trim(); }).filter(function (p) { return p.length > 0; });
-    var found = false;
-    for (var i = 0; i < parts.length; i++) {
-      if (parts[i].split('=')[0] === name) { parts[i] = pair; found = true; break; }
-    }
-    if (!found) parts.push(pair);
-    var updated = parts.join('; ');
-    if (updated !== CK) { CK = updated; storeCookie(updated); }
-  }
-
   function authError() {
-    var e = new Error('Quark cookie expired');
+    var e = new Error('Quark TV token expired');
     e.isAuth = true;
     return e;
   }
@@ -157,111 +284,136 @@
     });
   }
 
-  // ---------- Quark web API ----------
-  function listUrl(fid, page) {
-    return 'https://drive.quark.cn/1/clouddrive/file/sort?_fetch_total=1&_page=' + page +
-      '&_size=100&fr=pc&pdir_fid=' + encodeURIComponent(fid) + '&pr=ucpro';
+  // ---------- Quark TV API ----------
+  // Request signing (same as quarkDav): req_id = md5(deviceID + ts),
+  // x-pan-token = sha256(method + '&' + pathname + '&' + ts + '&' + signKey).
+  function tvSign(method, pathname) {
+    var ts = String(Date.now());
+    var reqID = md5Hex(TV_DEV + ts);
+    var token = sha256Hex(method + '&' + pathname + '&' + ts + '&' + TV_SIGN_KEY);
+    return { ts: ts, reqID: reqID, token: token };
   }
 
+  function tvQuery(params) {
+    var q = {
+      req_id: '', access_token: TV_AT || '', app_ver: TV_APP_VER, device_id: TV_DEV,
+      device_brand: TV_DEVICE.deviceBrand, platform: TV_DEVICE.platform,
+      device_name: TV_DEVICE.deviceName, device_model: TV_DEVICE.deviceModel,
+      build_device: TV_DEVICE.buildDevice, build_product: TV_DEVICE.buildProduct,
+      device_gpu: TV_DEVICE.deviceGpu, activity_rect: TV_DEVICE.activityRect,
+      channel: TV_CHANNEL
+    };
+    for (var k in params) q[k] = params[k];
+    return q;
+  }
+
+  async function tvRequest(method, pathname, params, isRetry) {
+    var sig = tvSign(method, pathname);
+    var url = new URL(TV_API + pathname);
+    var q = tvQuery(params);
+    q.req_id = sig.reqID;
+    for (var k in q) url.searchParams.set(k, q[k]);
+    var r = await httpReq('get', {
+      url: String(url),
+      headers: {
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent': TV_DEVICE.userAgent,
+        'x-pan-tm': sig.ts,
+        'x-pan-token': sig.token,
+        'x-pan-client-id': TV_CLIENT_ID
+      },
+      timeout: HTTP_TIMEOUT_MS
+    });
+    var j = safeJson(r.body);
+    if (j && j.status === -1 && (j.errno === 10001 || j.errno === 0)) {
+      // Token expired: refresh once and retry. (errno 10001 = token invalid;
+      // some responses use errno 0 with status -1 for the same condition.)
+      if (isRetry) throw authError();
+      var ok = await tvRefresh();
+      if (!ok) throw authError();
+      return tvRequest(method, pathname, params, true);
+    }
+    if (r.status === 401) throw authError();
+    if (j && (j.status >= 400 || (j.errno !== undefined && j.errno !== 0))) {
+      throw new Error(j.error_info || ('Quark TV error status=' + j.status + ' errno=' + j.errno));
+    }
+    return j;
+  }
+
+  // Refresh the access token with the refresh token (extscreen endpoint).
+  async function tvRefresh() {
+    if (!TV_RT) return false;
+    try {
+      var sig = tvSign('POST', '/token');
+      var body = {
+        req_id: sig.reqID, app_ver: TV_APP_VER, device_id: TV_DEV,
+        device_brand: TV_DEVICE.deviceBrand, platform: TV_DEVICE.platform,
+        device_name: TV_DEVICE.deviceName, device_model: TV_DEVICE.deviceModel,
+        build_device: TV_DEVICE.buildDevice, build_product: TV_DEVICE.buildProduct,
+        device_gpu: TV_DEVICE.deviceGpu, activity_rect: TV_DEVICE.activityRect,
+        channel: TV_CHANNEL, refresh_token: TV_RT
+      };
+      var r = await httpReq('post', {
+        url: TV_CODE_API + '/token',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': TV_DEVICE.userAgent },
+        body: JSON.stringify(body),
+        timeout: HTTP_TIMEOUT_MS
+      });
+      var j = safeJson(r.body);
+      var d = j && j.data;
+      if (!j || j.code !== 200 || !d || d.status === -1 || d.errno || !d.access_token) return false;
+      TV_AT = d.access_token;
+      storeWrite(TV_AT_KEY, TV_AT);
+      if (d.refresh_token) { TV_RT = d.refresh_token; storeWrite(TV_RT_KEY, TV_RT); }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  // TV API file fields: filename, size, file_type ("0" folder / "1" file),
+  // isdir (1 folder), updated_at / created_at in milliseconds.
   function normalizeItem(e) {
     var t = 0;
-    var v = e.updated_at || e.created_at || e.mtime || e.modified_at || null;
+    var v = e.updated_at || e.created_at || null;
     if (v !== null && v !== undefined && v !== '') {
       var ms = (typeof v === 'number') ? (v < 1000000000000 ? v * 1000 : v) : Date.parse(String(v));
       if (!isNaN(ms)) t = ms;
     }
+    var isDir = e.isdir === 1 || e.isdir === '1' || e.file_type === '0' || e.file_type === 0;
     return {
       f: String(e.fid),
-      n: String(e.file_name || ''),
-      d: e.file ? 0 : 1, // 1 = folder (Quark marks folders by a falsy `file`)
+      n: String(e.filename || e.file_name || ''),
+      d: isDir ? 1 : 0,
       s: e.size ? parseInt(e.size, 10) || 0 : 0,
       t: t
     };
   }
 
-  async function fetchListPage(fid, page) {
-    var attempt = 0;
-    while (true) {
-      var r = await httpReq('get', {
-        url: listUrl(fid, page),
-        headers: quarkHeaders(),
-        timeout: HTTP_TIMEOUT_MS
-      });
-      if (r.status === 401) throw authError();
-      if (r.status === 429 && attempt < 2) { attempt++; await sleep(800); continue; }
-      return r;
-    }
-  }
-
-  async function quarkList(fid) {
+  async function tvList(fid) {
     var items = [];
-    var totalPages = 1;
-    var page = 1;
-    while (page <= totalPages) {
-      var r = await fetchListPage(fid, page);
-      if (r.status !== 200) throw new Error('Quark list failed: HTTP ' + r.status);
-      refreshCookieFromHeaders(r.headers);
-      var j = safeJson(r.body);
-      if (!j || !j.data || !j.data.list) throw new Error('Quark list: unexpected response');
-      var list = j.data.list;
-      for (var i = 0; i < list.length; i++) items.push(normalizeItem(list[i]));
-      if (page === 1) {
-        var total = (j.metadata && j.metadata._total !== undefined) ? parseInt(j.metadata._total, 10) : list.length;
-        if (isNaN(total)) total = list.length;
-        totalPages = Math.floor(total / 100) + 1;
-        if (totalPages < 1) totalPages = 1;
-      }
+    var page = 0;
+    var total = null;
+    while (true) {
+      var j = await tvRequest('GET', '/file', {
+        method: 'list', parent_fid: String(fid), order_by: '3', desc: '1',
+        category: '', source: '', ex_source: '', list_all: '0',
+        page_size: '100', page_index: String(page)
+      });
+      var files = (j && j.data && j.data.files) || [];
+      for (var i = 0; i < files.length; i++) items.push(normalizeItem(files[i]));
+      if (total === null) total = (j && j.data && j.data.total_count) || 0;
+      if (files.length === 0 || items.length >= total) break;
       page++;
     }
     return items;
   }
 
-  async function quarkDownload(fid) {
-    var r = await httpReq('post', {
-      url: 'https://drive.quark.cn/1/clouddrive/file/download?fr=pc&pr=ucpro',
-      headers: quarkHeaders(),
-      body: JSON.stringify({ fids: [String(fid)] }),
-      timeout: HTTP_TIMEOUT_MS
+  // Original-file download URL (no size limit, unlike the web API).
+  async function tvDownload(fid) {
+    var j = await tvRequest('GET', '/file', {
+      method: 'download', group_by: 'source', fid: String(fid),
+      resolution: 'low,normal,high,super,2k,4k', support: 'dolby_vision'
     });
-    if (r.status === 401) throw authError();
-    if (r.status !== 200) {
-      var e = new Error('Quark download failed: HTTP ' + r.status);
-      // Large files hit Quark's download size limit (code 23018).
-      var jb = safeJson(r.body);
-      if (r.status === 400 && jb && jb.code === 23018) e.isSizeLimit = true;
-      throw e;
-    }
-    refreshCookieFromHeaders(r.headers);
-    var j = safeJson(r.body);
-    var url = j && j.data && j.data[0] && j.data[0].download_url;
-    return url || null;
-  }
-
-  // Video-play stream for files too large for the download endpoint.
-  // Quark's /file/play returns a transcoded stream URL (raw = best available,
-  // e.g. a 1440p mp4 for a 4K mkv). Only used for video files.
-  async function quarkVideoPlay(fid) {
-    var r = await httpReq('get', {
-      url: 'https://drive.quark.cn/1/clouddrive/file/play?fid=' + encodeURIComponent(String(fid)) + '&resolution=raw&pr=ucpro&fr=pc',
-      headers: quarkHeaders(),
-      timeout: HTTP_TIMEOUT_MS
-    });
-    if (r.status === 401) throw authError();
-    if (r.status !== 200) return null;
-    refreshCookieFromHeaders(r.headers);
-    var j = safeJson(r.body);
-    var list = j && j.data && j.data.video_list;
-    if (!list || !list.length) return null;
-    var pick = null;
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].resolution === 'raw' && list[i].finish && list[i].success) { pick = list[i]; break; }
-    }
-    if (!pick) {
-      for (var k = 0; k < list.length; k++) {
-        if (list[k].finish && list[k].success) { pick = list[k]; break; }
-      }
-    }
-    var url = pick && (pick.video_url || pick.url);
+    var url = j && j.data && j.data.download_url;
     return url || null;
   }
 
@@ -269,7 +421,7 @@
   function cacheKey(fid) { return CACHE_PREFIX + fid; }
   function readCache(fid) {
     try {
-      var raw = $persistentStore.read(cacheKey(fid));
+      var raw = storeRead(cacheKey(fid));
       if (!raw) return null;
       var c = JSON.parse(raw);
       if (!c || !c.items || !c.t || (Date.now() - c.t) > CACHE_TTL_MS) return null;
@@ -277,12 +429,12 @@
     } catch (e) { return null; }
   }
   function writeCache(fid, items) {
-    try { $persistentStore.write(JSON.stringify({ t: Date.now(), items: items }), cacheKey(fid)); } catch (e) {}
+    try { storeWrite(cacheKey(fid), JSON.stringify({ t: Date.now(), items: items })); } catch (e) {}
   }
   async function getListing(fid) {
     var cached = readCache(fid);
     if (cached) return cached;
-    var items = await quarkList(fid);
+    var items = await tvList(fid);
     writeCache(fid, items);
     return items;
   }
@@ -336,9 +488,6 @@
     };
     return map[ext] || 'application/octet-stream';
   }
-  function isVideoFile(name) {
-    return /\.(mp4|mkv|mov|avi|wmv|flv|webm|m4v|ts|m2ts|rmvb|rm)$/i.test(name || '');
-  }
   function buildMultistatus(entries) {
     var out = ['<?xml version="1.0" encoding="utf-8" ?>', '<D:multistatus xmlns:D="DAV:">'];
     for (var i = 0; i < entries.length; i++) {
@@ -368,7 +517,7 @@
 
   // Depth: infinity walk (cache-first, parallel, deadline-bounded).
   // A single folder that fails is skipped; the rest of the tree is still
-  // returned. An expired cookie aborts the whole walk with a 401.
+  // returned. An expired token aborts the whole walk with a 401.
   async function walkTree(rootFid, rootPath) {
     var entries = [];
     var deadline = Date.now() + WALK_DEADLINE_MS;
@@ -383,7 +532,7 @@
         return getListing(job.fid).then(function (items) {
           return { job: job, items: items };
         }).catch(function (err) {
-          if (err && err.isAuth) throw err; // cookie expired: abort, don't swallow
+          if (err && err.isAuth) throw err; // token expired: abort, don't swallow
           return { job: job, items: null }; // one bad folder: skip it
         });
       }));
@@ -426,39 +575,14 @@
     var res = await resolvePath(pathSegs);
     if (!res) { fail(404, 'Not Found'); return; }
     if (res.item.d === 1) { fail(405, 'This is a folder'); return; }
-    var dl = null;
-    try {
-      dl = await quarkDownload(res.fid);
-    } catch (e) {
-      // Large video files hit Quark's download size limit: fall back to the
-      // video-play stream (transcoded, e.g. 1440p) instead of failing.
-      if (e && e.isSizeLimit && isVideoFile(res.item.n)) {
-        dl = await quarkVideoPlay(res.fid);
-      } else {
-        throw e;
-      }
-    }
+    var dl = await tvDownload(res.fid);
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
-    // Rewrite (not 302): the cookie travels with the request, so the
-    // download host sees an authenticated request. A 302 does NOT work
-    // here — Rex follows it without the cookie, and Quark's CDN requires
-    // it. Send exactly the headers OpenList sends for a download link:
-    // the cookie, Referer pan.quark.cn, and the Quark desktop client
-    // User-Agent. Keep Rex's Range so seeking works; drop the WebDAV
-    // Authorization (it would leak the cookie as Basic auth) and the
-    // old Host (Loon sets the right one for the new URL).
-    var headers = {};
-    var rh = $request.headers || {};
-    for (var k in rh) headers[k] = rh[k];
-    delete headers['Host']; delete headers['host'];
-    delete headers['Authorization']; delete headers['authorization'];
-    delete headers['User-Agent']; delete headers['user-agent']; delete headers['User-agent'];
-    headers['Cookie'] = CK;
-    headers['Referer'] = QUARK_REFERER;
-    headers['User-Agent'] = QUARK_UA;
-    var range = headerValue($request.headers, 'range');
-    if (range) headers.Range = range;
-    $done({ url: dl, headers: headers });
+    // 302 redirect to the TV download URL (original file, no size limit).
+    // The TV download URL is a signed public URL: the CDN serves it
+    // directly (verified: HEAD returns 200 with the full file size, no
+    // auth headers needed), so Rex can follow the redirect on its own.
+    // This is the same approach the earlier quarkDav Worker used.
+    respond(302, { 'Location': dl }, '');
   }
 
   // ---------- main ----------
@@ -468,9 +592,10 @@
     var path = url.replace(/^https?:\/\/[^\/]+/, '') || '/';
     var pathSegs = parsePath(path);
 
-    // The WebDAV password IS the Quark cookie (Basic auth). Remember it so
-    // later requests work even if the client stops sending Authorization.
-    var authCookie = null;
+    // The WebDAV password IS the TV token, as "<access_token>|<refresh_token>".
+    // Remember both tokens (and a device id) so later requests work even if
+    // the client stops sending Authorization.
+    var authPw = null;
     var auth = headerValue($request.headers, 'authorization');
     if (auth) {
       var m = /^Basic\s+(.+)$/i.exec(auth);
@@ -479,21 +604,35 @@
         var idx = decoded.indexOf(':');
         if (idx >= 0) {
           var pw = decoded.slice(idx + 1);
-          if (pw) authCookie = pw;
+          if (pw) authPw = pw;
         }
       }
     }
-    var stored = readCookie();
-    CK = authCookie || stored;
-    if (authCookie && authCookie !== stored) storeCookie(authCookie);
+    TV_AT = storeRead(TV_AT_KEY);
+    TV_RT = storeRead(TV_RT_KEY);
+    TV_DEV = storeRead(TV_DEV_KEY);
+    if (authPw && authPw.indexOf('|') >= 0) {
+      var parts = authPw.split('|');
+      var at = (parts[0] || '').trim();
+      var rt = (parts[1] || '').trim();
+      if (at && rt && (at !== TV_AT || rt !== TV_RT)) {
+        TV_AT = at; TV_RT = rt;
+        storeWrite(TV_AT_KEY, at);
+        storeWrite(TV_RT_KEY, rt);
+      }
+    }
+    if (!TV_DEV) {
+      TV_DEV = randomHex(16);
+      storeWrite(TV_DEV_KEY, TV_DEV);
+    }
 
     if (method === 'OPTIONS') {
       respond(200, { 'DAV': '1, 2', 'Allow': 'OPTIONS, GET, HEAD, PROPFIND', 'Content-Length': '0' }, '');
       return;
     }
 
-    if (!CK) {
-      fail(401, 'No Quark cookie. In Rex, set the WebDAV password to your Quark cookie (copy it from drive.quark.cn in a browser).', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
+    if (!TV_AT || !TV_RT) {
+      fail(401, 'No Quark TV token. In Rex, set the WebDAV password to the TV token "<access_token>|<refresh_token>" (scan the QR code with the Quark App to get one).', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
       return;
     }
 
@@ -517,7 +656,7 @@
   handle().catch(function (e) {
     if (e && e.isAuth) {
       notifyOnce401();
-      fail(401, 'Quark cookie expired. Please update the WebDAV password in Rex with a fresh Quark cookie (copy it from drive.quark.cn in a browser).', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
+      fail(401, 'Quark TV token expired. Please scan the QR code again with the Quark App and update the WebDAV password in Rex with the new token.', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
     } else {
       fail(500, 'WebDAV error: ' + (e && e.message ? e.message : 'unknown'));
     }
