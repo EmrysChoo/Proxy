@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.2.1 (2026-12-10)
+// Version: 2.2.2 (2026-12-10)
+//   2.2.2 - Support a /dav base path: Rex can mount either
+//           http://quark.example.com or http://quark.example.com/dav.
+//           A leading "/dav" segment is stripped, so both map to the
+//           Quark root. Change DAV_PREFIX to use a different base path.
 //   2.2.1 - Anti-rate-limit for scraping (刮削防封控): the walk now
 //           fetches at most 5 folders at a time (was 10) with a 150ms
 //           pause between batches, and backs off 3s if most of a batch
@@ -553,12 +557,19 @@
   }
 
   // ---------- path resolution ----------
+  // Optional base path: Rex can mount either http://quark.example.com
+  // or http://quark.example.com/dav — a leading "/dav" segment is
+  // stripped so both map to the Quark root. Change DAV_PREFIX to use
+  // a different base path.
+  var DAV_PREFIX = 'dav';
   function parsePath(path) {
     var p = String(path || '').split('?')[0].split('#')[0];
     var segs = p.split('/').filter(function (s) { return s.length > 0; });
-    return segs.map(function (s) {
+    segs = segs.map(function (s) {
       try { return decodeURIComponent(s); } catch (e) { return s; }
     });
+    if (segs.length > 0 && segs[0] === DAV_PREFIX) segs = segs.slice(1);
+    return segs;
   }
 
   async function resolvePath(pathSegs) {
