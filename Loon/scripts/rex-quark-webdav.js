@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.11.9 (2026-12-10)
+// Version: 2.11.10 (2026-12-10)
+//   2.11.10 - Playback still has obvious seams between chunks
+//           and the audio stutters, even with the URL cache.
+//           2MB per request is too small for the player to
+//           buffer ahead — it runs dry waiting for the next
+//           chunk. Raise the proxy chunk from 2MB to 4MB (twice
+//           the buffer per request) while staying well below
+//           the 8MB that risked iOS killing Loon's Network
+//           Extension and restarting the VPN. First chunk 1MB.
 //   2.11.9 - Playback stutters with 2MB chunks because every
 //           chunk paid its own web API round trip for the
 //           download URL (no cache since v2.11.7) and the player
@@ -1055,16 +1063,15 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: 2MB. Was 8MB (v2.8.1–v2.11.7). The user reports
-  // the Loon VPN tunnel keeps restarting. Loon's Tunnel runs as
-  // an iOS Network Extension with a tight memory limit (~15MB);
-  // an 8MB video chunk held in memory, plus Loon's own usage and
-  // any concurrent requests, can push it over the limit and iOS
-  // kills the extension, restarting the VPN. 2MB per chunk is
-  // 4x less peak memory and should stay well under the limit.
+  // CHUNK SIZE: 4MB. Was 2MB (v2.11.8–v2.11.9). 2MB chunks make
+  // the joins between chunks noticeable — the player runs dry
+  // waiting for the next chunk and the audio stutters. 4MB gives
+  // twice the buffer per request so playback stays smooth, while
+  // still far below the 8MB that risked iOS killing Loon's
+  // Network Extension (~15MB limit) and restarting the VPN.
   // (The old 16MB comment claiming "well under Loon's 10MB
   // macOS body limit" was wrong arithmetic, 16 > 10.)
-  var PROXY_CHUNK_MAX = 2097152; // 2MB
+  var PROXY_CHUNK_MAX = 4194304; // 4MB
   // FIRST CHUNK: a plain GET (no Range, the player's first request)
   // returns only the first 1MB instead of a full 8MB chunk, so the
   // player gets its first bytes much sooner and starts playing
