@@ -1,4 +1,8 @@
 // rex-quark-webdav.js
+// Version: 1.1.0 (2026-12-10)
+//   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer
+//           (playback fix: Quark CDN rejected header-less rewrites).
+//   1.0.0 - First version (web API; large files fall back to video-play).
 // Loon http-request script: Quark drive as a read-only WebDAV server for Rex.
 // Rex adds a WebDAV source at http://quark.example.com (any username,
 // password = Quark web cookie). Loon intercepts those requests and this
