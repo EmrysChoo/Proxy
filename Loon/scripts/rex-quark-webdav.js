@@ -1,5 +1,11 @@
 // rex-quark-webdav.js
-// Version: 2.2.0 (2026-12-10)
+// Version: 2.2.1 (2026-12-10)
+//   2.2.1 - Anti-rate-limit for scraping (刮削防封控): the walk now
+//           fetches at most 5 folders at a time (was 10) with a 150ms
+//           pause between batches, and backs off 3s if most of a batch
+//           fails (Quark rate-limiting). Per-folder listings are cached
+//           for 10 minutes, so a re-scrape within 10 minutes barely
+//           touches Quark. Playback is unchanged (TV streaming first).
 //   2.2.0 - Playback now uses the TV 'streaming' URL first (transcoded,
 //           FAST, reliable via 302) and falls back to the TV 'download'
 //           URL (original, reliable but ~100KB/s). The web API download
@@ -81,7 +87,9 @@
   var MAX_ENTRIES = 10000;                    // cap for Depth: infinity responses
   var MAX_DEPTH = 20;                         // cap for Depth: infinity walk
   var WALK_DEADLINE_MS = 40000;               // stop starting new folder fetches after this
-  var WALK_CONCURRENCY = 10;
+  var WALK_CONCURRENCY = 5;                    // max parallel folder listings (gentler on Quark)
+  var WALK_BATCH_DELAY_MS = 150;               // pause between batches so scraping does not hammer Quark
+  var WALK_BACKOFF_MS = 3000;                  // pause when a batch mostly fails (rate limit)
   var HTTP_TIMEOUT_MS = 8000;
 
   // Quark TV API identity (same values quarkDav used).
@@ -623,6 +631,11 @@
   // Depth: infinity walk (cache-first, parallel, deadline-bounded).
   // A single folder that fails is skipped; the rest of the tree is still
   // returned. An expired token aborts the whole walk with a 401.
+  // Rate-limit protection: folders are fetched in small batches with a
+  // pause between batches, and if a batch mostly fails (e.g. Quark is
+  // rate-limiting), the walk backs off for a few seconds instead of
+  // hammering. Together with the 10-minute per-folder cache, a re-scrape
+  // within 10 minutes barely touches Quark at all.
   async function walkTree(rootFid, rootPath) {
     var entries = [];
     var deadline = Date.now() + WALK_DEADLINE_MS;
@@ -641,9 +654,10 @@
           return { job: job, items: null }; // one bad folder: skip it
         });
       }));
+      var failed = 0;
       for (var i = 0; i < results.length; i++) {
         var r = results[i];
-        if (!r || !r.items) continue;
+        if (!r || !r.items) { failed++; continue; }
         for (var j = 0; j < r.items.length; j++) {
           var it = r.items[j];
           if (entries.length >= MAX_ENTRIES) break;
@@ -653,6 +667,12 @@
             queue.push({ fid: it.f, path: r.job.path.concat([it.n]), depth: r.job.depth + 1 });
           }
         }
+      }
+      // Pace the walk so Quark is not hammered. If most of this batch
+      // failed, Quark is likely rate-limiting: back off longer.
+      if (queue.length > 0 && Date.now() < deadline) {
+        if (failed > 0 && failed * 2 >= batch.length) await sleep(WALK_BACKOFF_MS);
+        else await sleep(WALK_BATCH_DELAY_MS);
       }
     }
     return entries;
