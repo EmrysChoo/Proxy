@@ -1,0 +1,65 @@
+#!name=Quark WebDAV for Rex
+#!desc=把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填夸克 Cookie。
+#!author=Muse
+#!system=ios
+
+# ============================================================
+# Quark WebDAV for Rex — 安装说明（按顺序做）
+#
+# 这是什么：
+#   Loon 在你手机上把夸克网盘“扮成”一个 WebDAV 服务器，
+#   Rex 把它当成普通的 WebDAV 来源挂上，就能整库刮削、播片。
+#   没有中间服务器，流量只在你手机和夸克之间走。
+#
+# 需要两个文件：这个 .plugin，和 rex-quark-webdav.js（脚本在
+# Loon/scripts/，导入插件时会自动下载，不用手动放文件）。
+#
+# 第 1 步：拿到夸克 Cookie（电脑上操作）
+#   1. 电脑浏览器打开 https://drive.quark.cn ，登录夸克。
+#   2. 按 F12 打开开发者工具 → 点“网络（Network）”→ 刷新页面。
+#   3. 点任意一个请求 → 在“请求标头”里找到 Cookie，复制整段
+#      （很长，从开头复制到结尾，不要漏，也不要多复制空格）。
+#
+# 第 2 步：导入并启用这个插件
+#   在手机上打开这个 .plugin 文件，选“用 Loon 打开”，
+#   或在 Loon → 配置 → 插件 → 添加，启用它。
+#   脚本会自动从 GitHub 下载，不用手动放文件。
+#   确保 Loon 的 VPN 是开着的，否则 Rex 连不上。
+#
+# 第 3 步：在 Rex 里添加 WebDAV 来源
+#   地址：http://quark.example.com
+#   用户名：随便填（比如 quark）
+#   密码：粘贴第 1 步复制的夸克 Cookie
+#   保存后让 Rex 刮削媒体库。
+#
+# 第 4 步：平时使用
+#   打开 Rex 就能看，第一次刮削比较慢（要走完整棵树），
+#   之后有缓存会快很多；如果第一次没刮全，等几分钟再刮一次。
+#
+# 注意：
+#   - 只读：不能在 Rex 里删文件、上传、改名。
+#   - Cookie 会过期（一般几周到几个月）。过期后 Rex 会打不开，
+#     到时按第 1 步重新复制 Cookie，再到 Rex 的 WebDAV 密码里更新。
+#   - 只在这台手机上有效，Loon 关掉 Rex 就连不上。
+#   - 播放是直链，不走任何中转；下载地址由夸克直接提供。
+#   - 大文件（夸克下载接口有大小限制）会改走夸克的视频播放流，
+#     画质是转码后的（比如 1440p），不是原盘；小文件走原文件直链。
+#
+# 技术说明（给懂的人）：
+#   - 拦截 http://quark.example.com 的请求，脚本直接返回 WebDAV 响应，
+#     不需要 MITM 证书。
+#   - GET 播放时用请求改写（不是 302 跳转），Cookie 跟着请求一起发，
+#     所以不需要再写 Header Rewrite；下载地址保持夸克给的原样（https）。
+#   - 下载接口返回 400 且 code 为 23018（文件过大）时，对视频文件改调
+#     夸克 /file/play（resolution=raw）取播放流地址再改写。
+#   - force-http-engine-hosts 里加了夸克下载和视频播放的域名，
+#     让 Loon 的 HTTP 引擎处理这些链接。
+#   - 文件夹列表缓存 10 分钟，存在 Loon 本地；整树刮削时并发取列表，
+#     单个文件夹失败会跳过，不会让整次刮削失败。
+# ============================================================
+
+[General]
+force-http-engine-hosts = %APPEND% quark.example.com:0, dl-pc-*.drive.quark.cn, video-play-*.drive.quark.cn, video-play-*.pds.quark.cn
+
+[Script]
+quark-webdav = type=http-request,pattern=^http:\/\/quark\.example\.com,requires-body=1,script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,max-size=-1,timeout=60
