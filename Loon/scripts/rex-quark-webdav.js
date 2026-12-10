@@ -1,5 +1,15 @@
 // rex-quark-webdav.js
-// Version: 2.11.5 (2026-12-10)
+// Version: 2.11.6 (2026-12-10)
+//   2.11.6 - The 2MB first chunk (v2.11.5) did not fix slow
+//           startup, so the bottleneck is not the chunk download.
+//           The player makes several requests back to back at
+//           startup (probe, header, first chunk, tail) and each
+//           one paid a web API round trip for the download URL,
+//           because the v2.11.5 URL cache was a plain in-memory
+//           object and Loon does not keep script state between
+//           requests — it was empty every time. The cache now
+//           lives in $persistentStore (5 min per file), so only
+//           the first request pays the API cost.
 //   2.11.5 - Faster startup (302-OFF proxy): a plain GET (the
 //           player's first request, no Range) now returns only
 //           the first 2MB instead of a full 8MB chunk, so the
@@ -237,7 +247,7 @@
   // ---------- config ----------
   var CACHE_TTL_MS = 10 * 60 * 1000;          // listing cache TTL (10 min)
   var CACHE_PREFIX = 'qv:cache:';
-  var DL_URL_CACHE = {};                       // in-memory download-URL cache, keyed by fid
+  var DL_URL_PREFIX = 'qv:dl:';               // download-URL cache key prefix (persistent store)
   var DL_URL_TTL_MS = 5 * 60 * 1000;           // download-URL cache TTL (5 min; the signed URL lives much longer)
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
@@ -699,9 +709,21 @@
   // what matters, not the scheme.
   async function webDownload(fid) {
     if (!WEB_COOKIE) return null;
+    // The download URL is cached in $persistentStore (not a plain
+    // in-memory object — Loon does not keep script state between
+    // requests, so an in-memory cache would be empty every time).
+    // This skips the web API round trip on every range request for
+    // the same file, which matters at startup because the player
+    // makes several requests back to back (probe, header, first
+    // chunk, tail) and each one would otherwise pay the API cost.
     var now = Date.now();
-    var cached = DL_URL_CACHE[String(fid)];
-    if (cached && cached.url && (now - cached.t) < DL_URL_TTL_MS) return cached.url;
+    try {
+      var raw = storeRead(DL_URL_PREFIX + String(fid));
+      if (raw) {
+        var c = JSON.parse(raw);
+        if (c && c.url && (now - c.t) < DL_URL_TTL_MS) return c.url;
+      }
+    } catch (e) {}
     try {
       var r = await httpReq('post', {
         url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
@@ -718,7 +740,7 @@
       var url = j && j.data && j.data[0] && j.data[0].download_url;
       if (!url) return null;
       if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
-      DL_URL_CACHE[String(fid)] = { url: url, t: now };
+      storeWrite(DL_URL_PREFIX + String(fid), JSON.stringify({ url: url, t: now }));
       return url;
     } catch (e) { return null; }
   }
