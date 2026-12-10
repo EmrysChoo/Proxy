@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.3.1 (2026-12-10)
+// Version: 2.4.0 (2026-12-10)
+//   2.4.0 - MITM fix for the 100KB/s original-quality throttle: when
+//           transcoding is OFF, playback now tries the web API download
+//           URL first (FAST, original — the Quark App / OpenList URL)
+//           and falls back to the TV download URL (original, slow).
+//           The web URL works because Loon (MITM) injects the Cookie
+//           into the CDN request via rex-quark-cdn-headers.js; without
+//           a stored Cookie the TV download is used directly. Requires
+//           MITM for *.drive.quark.cn and a stored web Cookie.
 //   2.3.1 - Transcode quality is now selectable in Loon: the plugin
 //           has a "转码清晰度" dropdown (自动最高/4k/2k/super/high/
 //           normal/low, default 自动最高). Choosing one uses that
@@ -804,16 +812,20 @@
     // Playback: if transcoding is ON (default), try the TV streaming URL
     // first (transcoded, FAST, highest quality) and fall back to the TV
     // download URL (original, slow). If transcoding is OFF, play the
-    // original file only (TV download). The web API download URL is NOT
-    // used: it needs a Cookie header Rex does not reliably send on a
-    // 302, so it fails with 412. Both TV URLs are signed public URLs;
-    // Rex follows the 302 to them directly.
+    // original file: try the web API download URL first (FAST, original
+    // quality — the same URL the Quark App and OpenList use), falling
+    // back to the TV download URL (original, slow). The web URL only
+    // works when Loon injects the Cookie into the CDN request (MITM +
+    // rex-quark-cdn-headers.js); without a stored Cookie it is skipped
+    // and the TV download is used directly. Both URLs are signed public
+    // URLs; Rex follows the 302 to them directly.
     var dl = null;
     if (transcodeEnabled()) {
       dl = await tvStreaming(res.fid);
       if (!dl) dl = await tvDownload(res.fid);
     } else {
-      dl = await tvDownload(res.fid);
+      dl = await webDownload(res.fid);
+      if (!dl) dl = await tvDownload(res.fid);
     }
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
     respond(302, { 'Location': dl }, '');
