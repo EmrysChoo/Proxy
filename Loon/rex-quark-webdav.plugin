@@ -1,5 +1,5 @@
 #!name=Quark WebDAV for Rex
-#!desc=v1.2.0 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填夸克 Cookie。
+#!desc=v1.2.1 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填夸克 Cookie。
 #!author=Muse
 #!system=iOS
 #!date=2026-12-10
@@ -59,3 +59,10 @@
 
 [Script]
 http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,timeout=60,tag=Quark WebDAV,enable=true
+
+# 播放时 Rex 直接连夸克的下载/播放 CDN。强制走 DIRECT（直连），
+# 不走代理节点：夸克 CDN 对海外代理 IP 有限制（会 412），而且走
+# 代理会很慢；直连才是中国 IP，速度正常。
+[Rule]
+DOMAIN-SUFFIX,drive.quark.cn,DIRECT
+DOMAIN-SUFFIX,pds.quark.cn,DIRECT
