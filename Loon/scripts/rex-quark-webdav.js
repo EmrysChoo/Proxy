@@ -1,5 +1,10 @@
 // rex-quark-webdav.js
-// Version: 1.1.0 (2026-12-10)
+// Version: 1.2.0 (2026-12-10)
+//   1.2.0 - GET/HEAD returns a 302 redirect to Quark's signed download
+//           URL (Rex follows it straight to Quark CDN). Replaces the
+//           request-rewrite approach, which failed immediately in Rex
+//           for both small and large files. Same 302 approach the
+//           earlier quarkDav Worker used (playback worked there).
 //   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer
 //           (playback fix: Quark CDN rejected header-less rewrites).
 //   1.0.0 - First version (web API; large files fall back to video-play).
@@ -413,23 +418,13 @@
       }
     }
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
-    // Rewrite (not 302): the cookie travels with the request, so the
-    // download host sees an authenticated request.
-    // Keep Rex's original headers (User-Agent etc.) — Quark's CDN may
-    // reject requests without them. Only replace the auth bits: drop the
-    // WebDAV Authorization (it would leak the cookie as Basic auth) and
-    // the old Host (Loon sets the right one for the new URL), and add
-    // the Quark cookie plus a Referer the CDN expects.
-    var headers = {};
-    var rh = $request.headers || {};
-    for (var k in rh) headers[k] = rh[k];
-    delete headers['Host']; delete headers['host'];
-    delete headers['Authorization']; delete headers['authorization'];
-    headers['Cookie'] = CK;
-    headers['Referer'] = 'https://drive.quark.cn/';
-    var range = headerValue($request.headers, 'range');
-    if (range) headers.Range = range;
-    $done({ url: dl, headers: headers });
+    // 302 redirect (not a request rewrite): Rex follows it and connects
+    // straight to Quark's CDN. The download URL is a signed URL, so it
+    // does not need the cookie. This avoids Loon's rewrite engine and
+    // routing for the media request entirely — the same approach the
+    // earlier quarkDav Worker used (302 to Quark CDN) and playback
+    // worked there.
+    respond(302, { 'Location': dl }, '');
   }
 
   // ---------- main ----------
