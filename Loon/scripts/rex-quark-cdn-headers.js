@@ -1,8 +1,11 @@
 // rex-quark-cdn-headers.js
-// Version: 1.0.0 (2026-12-10)
+// Version: 1.0.1 (2026-12-10)
 // Intercepts requests to Quark's download CDN (*.drive.quark.cn) and
 // adds the headers the CDN expects, so the web API download URL
 // (fast, original quality) works when Rex follows a 302 to it.
+// The main script returns the CDN URL as plain HTTP, so this runs
+// WITHOUT MITM (no certificate setup). It also matches HTTPS URLs
+// when MITM is enabled.
 //   - Cookie: the Quark web Cookie stored by rex-quark-webdav.js
 //     (qv:web:cookie). Without it the CDN returns 412. Rex does not
 //     send this Cookie itself, so Loon adds it here.
@@ -10,8 +13,6 @@
 //     TV download URL to ~100KB/s for non-Quark clients; using
 //     Quark's own UA may avoid that throttle.
 //   - Referer: https://pan.quark.cn (what the web client sends).
-// Requires MITM for *.drive.quark.cn (Loon must have its CA installed
-// and trusted, and the hostname listed in the plugin's [Mitm]).
 // This script only touches Quark CDN hosts; it never modifies other
 // traffic. If no Cookie is stored, it still sets UA/Referer and lets
 // the request through unchanged otherwise.
