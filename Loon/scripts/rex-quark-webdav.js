@@ -1,5 +1,17 @@
 // rex-quark-webdav.js
-// Version: 2.5.0 (2026-12-10)
+// Version: 2.6.0 (2026-12-10)
+//   2.6.0 - Range proxy for original-quality playback (OpenList-style):
+//           when transcoding is OFF and the player asks for a byte
+//           range, the script fetches that range from the CDN itself
+//           (with the Cookie, Quark UA and Referer) and returns a 206.
+//           AVPlayer's Range requests never carry a usable Cookie, so
+//           a 302 to the CDN always 412s (the first chunk plays ~1s
+//           from the probe buffer, then it fails). OpenList works
+//           because it proxies the same way. Chunks are capped at
+//           10MB (the size OpenList serves). The probe (plain GET, no
+//           Range) and transcoding still use a 302. Requires
+//           binary-body-mode=true on the script (in the plugin) so the
+//           video bytes pass through uncorrupted.
 //   2.5.0 - Credentials move to the Loon plugin settings: new arguments
 //           "TV Token" (access_token|refresh_token) and "网页 Cookie".
 //           The Rex WebDAV password can now be anything; the plugin
