@@ -1,5 +1,5 @@
 #!name=Quark WebDAV for Rex
-#!desc=v2.0.3 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填 TV token（夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。
+#!desc=v2.0.4 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填 TV token（夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。
 #!author=Muse
 #!system=iOS
 #!date=2026-12-10
@@ -62,7 +62,10 @@ http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubuserc
 
 # 播放时 Rex 直接连夸克的下载/播放 CDN。强制走 DIRECT（直连），
 # 不走代理节点：夸克 CDN 对海外代理 IP 有限制（会 412），而且走
-# 代理会很慢；直连才是中国 IP，速度正常。
+# 代理会很慢（实测只有约 100KB/s）；直连才是中国 IP，速度正常。
+# 注意：这些规则要生效，Loon 需处于“规则”模式；若是“全局代理”
+# 模式，所有流量都会走代理，规则不生效。
 [Rule]
 DOMAIN-SUFFIX,drive.quark.cn,DIRECT
 DOMAIN-SUFFIX,pds.quark.cn,DIRECT
+DOMAIN-SUFFIX,quark.cn,DIRECT
