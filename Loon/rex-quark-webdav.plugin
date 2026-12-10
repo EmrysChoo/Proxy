@@ -1,70 +1,29 @@
-#!name=Quark WebDAV for Rex
-#!desc=v2.2.1 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填 TV token（夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。播放走转码流（快），刮削带缓存和限速保护，不会被夸克封。
+#!name=夸克网盘Rex挂载
+#!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。内置目录缓存与限速保护，播放走转码流。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10
+#!date=2026-12-10 v2.2.1
+#!icon=https://pan.quark.cn/favicon.ico
 
-# ============================================================
-# Quark WebDAV for Rex — 安装说明（按顺序做）
+# 夸克网盘 Rex 挂载
+# 将夸克网盘映射为本地 WebDAV，供 Rex 挂载刮削与播放，无需中间服务器。
 #
-# 这是什么：
-#   Loon 在你手机上把夸克网盘“扮成”一个 WebDAV 服务器，
-#   Rex 把它当成普通的 WebDAV 来源挂上，就能整库刮削、播片。
-#   没有中间服务器，流量只在你手机和夸克之间走。
+# 使用方法：
+# 1. 导入本插件并启用，确保 Loon 的 VPN 已开启。
+# 2. Rex 添加 WebDAV 来源：地址 http://quark.example.com，密码填 TV token
+#    （夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。
+# 3. 在 Rex 中刮削媒体库。首次刮削较慢，之后走缓存会快很多；如未刮全，
+#    等几分钟后再次刮削即可。
 #
-# 需要两个文件：这个 .plugin，和 rex-quark-webdav.js（脚本在
-# Loon/scripts/，导入插件时会自动下载，不用手动放文件）。
-#
-# 第 1 步：拿到夸克 Cookie（电脑上操作）
-#   1. 电脑浏览器打开 https://drive.quark.cn ，登录夸克。
-#   2. 按 F12 打开开发者工具 → 点“网络（Network）”→ 刷新页面。
-#   3. 点任意一个请求 → 在“请求标头”里找到 Cookie，复制整段
-#      （很长，从开头复制到结尾，不要漏，也不要多复制空格）。
-#
-# 第 2 步：导入并启用这个插件
-#   在手机上打开这个 .plugin 文件，选“用 Loon 打开”，
-#   或在 Loon → 配置 → 插件 → 添加，启用它。
-#   脚本会自动从 GitHub 下载，不用手动放文件。
-#   确保 Loon 的 VPN 是开着的，否则 Rex 连不上。
-#
-# 第 3 步：在 Rex 里添加 WebDAV 来源
-#   地址：http://quark.example.com
-#   用户名：随便填（比如 quark）
-#   密码：粘贴第 1 步复制的夸克 Cookie
-#   保存后让 Rex 刮削媒体库。
-#
-# 第 4 步：平时使用
-#   打开 Rex 就能看，第一次刮削比较慢（要走完整棵树），
-#   之后有缓存会快很多；如果第一次没刮全，等几分钟再刮一次。
-#
-# 注意：
-#   - 只读：不能在 Rex 里删文件、上传、改名。
-#   - Cookie 会过期（一般几周到几个月）。过期后 Rex 会打不开，
-#     到时按第 1 步重新复制 Cookie，再到 Rex 的 WebDAV 密码里更新。
-#   - 只在这台手机上有效，Loon 关掉 Rex 就连不上。
-#   - 播放是直链，不走任何中转；下载地址由夸克直接提供。
-#   - 大文件（夸克下载接口有大小限制）会改走夸克的视频播放流，
-#     画质是转码后的（比如 1440p），不是原盘；小文件走原文件直链。
-#
-# 技术说明（给懂的人）：
-#   - 拦截 http://quark.example.com 的请求，脚本直接返回 WebDAV 响应，
-#     不需要 MITM 证书。
-#   - GET 播放时用请求改写（不是 302 跳转），Cookie 跟着请求一起发，
-#     所以不需要再写 Header Rewrite；下载地址保持夸克给的原样（https）。
-#   - 下载接口返回 400 且 code 为 23018（文件过大）时，对视频文件改调
-#     夸克 /file/play（resolution=raw）取播放流地址再改写。
-#   - 文件夹列表缓存 10 分钟，存在 Loon 本地；整树刮削时并发取列表，
-#     单个文件夹失败会跳过，不会让整次刮削失败。
-# ============================================================
+# 说明：
+# - 只读：Rex 内不可删除、上传或改名。
+# - 播放为转码流（非原画）；目录列表缓存 10 分钟，刮削带限速保护。
+# - 仅本机有效，Loon 关闭后 Rex 无法连接。
 
 [Script]
 http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,timeout=60,tag=Quark WebDAV,enable=true
 
-# 播放时 Rex 直接连夸克的下载/播放 CDN。强制走 DIRECT（直连），
-# 不走代理节点：夸克 CDN 对海外代理 IP 有限制（会 412），而且走
-# 代理会很慢（实测只有约 100KB/s）；直连才是中国 IP，速度正常。
-# 注意：这些规则要生效，Loon 需处于“规则”模式；若是“全局代理”
-# 模式，所有流量都会走代理，规则不生效。
+# 播放时 Rex 直连夸克 CDN，强制 DIRECT，避免代理导致限速。
 [Rule]
 DOMAIN-SUFFIX,drive.quark.cn,DIRECT
 DOMAIN-SUFFIX,pds.quark.cn,DIRECT
