@@ -1,5 +1,11 @@
 // rex-quark-webdav.js
-// Version: 2.8.0 (2026-12-10)
+// Version: 2.8.1 (2026-12-10)
+//   2.8.1 - Chunk size 1MB -> 8MB. v2.8.0 played, but the phone ran
+//           hot and the speed was mediocre: 1MB chunks mean a script
+//           execution + CDN fetch per megabyte (~1700 requests for a
+//           1.7GB file), so the JS engine never idles. 8MB chunks cut
+//           that to ~210 requests (8x less CPU, much faster). The
+//           binary-mode fix is unchanged.
 //   2.8.0 - Binary-data fix. v2.7.0 fetched valid MP4 from the CDN
 //           (21:40 capture: 206, 10MB, ftyp/moov intact) yet playback
 //           still failed: the bytes Rex received were garbled. Cause:
@@ -905,11 +911,17 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: capped at 1MB. Loon's iOS script body limit is
-  // 512KB and a 10MB $done body is far too large for the script
-  // engine; 1MB chunks are small enough to pass through reliably
-  // and large enough to stream smoothly.
-  var PROXY_CHUNK_MAX = 1048576; // 1MB
+  // CHUNK SIZE: 8MB. v2.8.0 used 1MB and playback worked, but the
+  // phone ran hot and the speed was mediocre: 1MB chunks mean a
+  // script execution + CDN fetch per megabyte, so a 1.7GB file is
+  // ~1700 requests and the JS engine never idles. 8MB chunks cut
+  // that to ~210 requests (8x less CPU, much faster). 10MB was the
+  // v2.7.0 size, but that version also had the string-corruption
+  // bug, so its failure does not prove 10MB is too large; 8MB is a
+  // safe step up (under Loon's 10MB macOS body limit, and the iOS
+  // 512KB limit is about the request body the script reads, not
+  // the $done response).
+  var PROXY_CHUNK_MAX = 8388608; // 8MB
   function parseRange(rangeRaw, fileSize) {
     var m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeRaw || '').trim());
     if (!m) return null;
