@@ -1,5 +1,12 @@
 // rex-quark-webdav.js
-// Version: 2.11.7 (2026-12-10)
+// Version: 2.11.8 (2026-12-10)
+//   2.11.8 - The Loon VPN tunnel keeps restarting. Likely cause:
+//           Loon's Tunnel is an iOS Network Extension with a
+//           tight memory limit (~15MB); an 8MB video chunk in
+//           memory plus Loon's own usage can exceed it and iOS
+//           kills the extension, restarting the VPN. Proxy chunk
+//           reduced from 8MB to 2MB (4x less peak memory).
+//           First chunk stays 1MB.
 //   2.11.7 - He says startup now takes ~10s, slower than v2.8.1.
 //           The v2.11.6 $persistentStore URL cache is removed:
 //           it may have been slowing every request (extra store
@@ -1020,15 +1027,16 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: 8MB. v2.9.0 raised this to 16MB at the user's
-  // request, but 16MB was never cleanly confirmed to play, and
-  // with v2.11.3 the player spins then fails on 302-OFF even
-  // though the plugin fetches the full 16MB from the CDN fine.
-  // The old comment claiming 16MB is "well under Loon's 10MB
-  // macOS body limit" was wrong arithmetic (16 > 10); Loon's
-  // $done response body is size-limited, and 16MB likely exceeds
-  // it on iOS. 8MB played fine in v2.8.1, so back to 8MB.
-  var PROXY_CHUNK_MAX = 8388608; // 8MB
+  // CHUNK SIZE: 2MB. Was 8MB (v2.8.1–v2.11.7). The user reports
+  // the Loon VPN tunnel keeps restarting. Loon's Tunnel runs as
+  // an iOS Network Extension with a tight memory limit (~15MB);
+  // an 8MB video chunk held in memory, plus Loon's own usage and
+  // any concurrent requests, can push it over the limit and iOS
+  // kills the extension, restarting the VPN. 2MB per chunk is
+  // 4x less peak memory and should stay well under the limit.
+  // (The old 16MB comment claiming "well under Loon's 10MB
+  // macOS body limit" was wrong arithmetic, 16 > 10.)
+  var PROXY_CHUNK_MAX = 2097152; // 2MB
   // FIRST CHUNK: a plain GET (no Range, the player's first request)
   // returns only the first 1MB instead of a full 8MB chunk, so the
   // player gets its first bytes much sooner and starts playing
