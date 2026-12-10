@@ -2,8 +2,11 @@
 #!desc=将夸克网盘挂载为 WebDAV 来源，供 Rex 刮削与播放。内置目录缓存与限速保护，播放走转码流。
 #!author=Muse
 #!system=iOS
-#!date=2026-12-10 v2.2.4
+#!date=2026-12-10 v2.3.0
 #!icon=https://pan.quark.cn/favicon.ico
+
+[Argument]
+transcode = switch,true,type=boolean,tag=转码播放,desc=开启：播放转码流（快、最高清晰度）。关闭：播放原画（慢，约100KB/s）
 
 # 夸克网盘 Rex 挂载
 # 将夸克网盘映射为本地 WebDAV，供 Rex 挂载刮削与播放，无需中间服务器。
@@ -20,11 +23,13 @@
 #
 # 说明：
 # - 只读：Rex 内不可删除、上传或改名。
-# - 播放为转码流（非原画）；目录列表缓存 10 分钟，刮削带限速保护。
+# - 转码开关：插件设置里有“转码播放”开关。开启（默认）播放转码流，
+#   又快又是最清楚的；关闭则播放原画，但速度很慢（约 100KB/s）。
+# - 目录列表缓存 10 分钟，刮削带限速保护。
 # - 仅本机有效，Loon 关闭后 Rex 无法连接。
 
 [Script]
-http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,timeout=60,tag=Quark WebDAV,enable=true
+http-request ^https?:\/\/quark\.example\.com script-path=https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/rex-quark-webdav.js,requires-body=true,timeout=60,tag=Quark WebDAV,enable=true,argument=[{transcode}]
 
 # 播放时 Rex 直连夸克 CDN，强制 DIRECT，避免代理导致限速。
 [Rule]
