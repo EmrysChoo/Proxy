@@ -1,5 +1,5 @@
 #!name=Quark WebDAV for Rex
-#!desc=v2.2.0 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填 TV token（夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。播放走转码流（快），原画链接太慢所以不用。
+#!desc=v2.2.1 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填 TV token（夸克 App 扫码登录后得到，格式为 access_token|refresh_token）。播放走转码流（快），刮削带缓存和限速保护，不会被夸克封。
 #!author=Muse
 #!system=iOS
 #!date=2026-12-10
