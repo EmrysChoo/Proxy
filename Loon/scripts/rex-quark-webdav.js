@@ -1,5 +1,17 @@
 // rex-quark-webdav.js
-// Version: 2.6.0 (2026-12-10)
+// Version: 2.7.0 (2026-12-10)
+//   2.7.0 - Never 302 for original quality. v2.6.0 proxied Range
+//           requests but still 302'd the plain GET, so the player
+//           followed the 302 to the CDN and its Range requests went
+//           straight there (Rex UA, no Cookie, 412) — the proxy never
+//           saw them (21:28 capture). Now, with transcoding OFF, every
+//           request is answered here and quark.example.com stays the
+//           media URL: HEAD returns the file headers, a Range request
+//           returns that range as a 206, and a plain GET returns the
+//           first chunk as a 206 (the player then asks for the next
+//           ranges here). If the web URL fails (Cookie invalid), the
+//           TV download URL is proxied instead (slow, but works).
+//           Transcoding still uses a 302 (it already works).
 //   2.6.0 - Range proxy for original-quality playback (OpenList-style):
 //           when transcoding is OFF and the player asks for a byte
 //           range, the script fetches that range from the CDN itself
@@ -864,17 +876,20 @@
   // ---------- Range proxy (original-quality playback) ----------
   // OpenList works because it PROXIES the video: its server fetches
   // each Range from the CDN with the Cookie and streams the bytes to
-  // the player. Rex cannot do that: a 302 hands the CDN URL to
-  // AVPlayer, whose Range requests never carry a usable Cookie, so the
-  // CDN 412s (and the first chunk plays ~1s from the probe buffer,
-  // then it fails). So when transcoding is OFF and the player asks
-  // for a byte range, we fetch that range ourselves (with the Cookie,
-  // Quark UA and Referer) and hand the bytes back as a 206. The
-  // probe (plain GET, no Range) still gets a 302, which Rex follows
-  // with its own Cookie and succeeds. Transcoding keeps the 302: it
-  // already works that way. Each proxied chunk is capped at 10MB
-  // (the same chunk size OpenList serves); the player then asks for
-  // the next range. Requires binary-body-mode=true on the script
+  // the player. Rex cannot do that via a 302: a 302 hands the CDN URL
+  // to AVPlayer, whose Range requests then go straight to the CDN
+  // (Rex UA, no Cookie) and 412 — the proxy never sees them. That is
+  // exactly what the 21:28 capture shows (Range bytes=0- to dl-pc-zb,
+  // Rex-Standard/1.2, no Cookie, 412): the request bypassed this
+  // script entirely, so the Cookie/UA/Referer this script would send
+  // were never the problem. So for original quality (transcoding
+  // OFF) this script NEVER returns a 302: quark.example.com stays
+  // the media URL and every request is answered here — HEAD returns
+  // the file headers, a Range request returns that range as a 206,
+  // and a plain GET returns the first chunk as a 206 (the player
+  // then asks for the following ranges here). This mirrors OpenList.
+  // Each proxied chunk is capped at 10MB (the same chunk size
+  // OpenList serves). Requires binary-body-mode=true on the script
   // (see the plugin) so the video bytes pass through uncorrupted.
   var PROXY_CHUNK_MAX = 10485760; // 10MB
   function parseRange(rangeRaw, fileSize) {
@@ -894,15 +909,15 @@
     if (end - start + 1 > PROXY_CHUNK_MAX) end = start + PROXY_CHUNK_MAX - 1;
     return { start: start, end: end };
   }
-  async function proxyRange(dl, rangeRaw, item) {
+  // Fetch bytes start-end (inclusive) from dl and return them as a
+  // 206. Returns true if a response was sent, false if the CDN did
+  // not return 206 (caller falls back to the TV URL).
+  async function proxyBytes(dl, start, end, item) {
     var fileSize = item && item.s ? Number(item.s) : 0;
     if (!fileSize || fileSize <= 0) return false;
-    var r = parseRange(rangeRaw, fileSize);
-    if (!r) {
-      respond(416, { 'Content-Range': 'bytes */' + fileSize, 'Accept-Ranges': 'bytes', 'Content-Length': '0' }, '');
-      return true;
-    }
-    var headers = { 'Range': 'bytes=' + r.start + '-' + r.end, 'User-Agent': WEB_UA, 'Referer': WEB_REFERER };
+    if (start < 0 || end < start || start >= fileSize) return false;
+    if (end >= fileSize) end = fileSize - 1;
+    var headers = { 'Range': 'bytes=' + start + '-' + end, 'User-Agent': WEB_UA, 'Referer': WEB_REFERER };
     if (WEB_COOKIE) headers['Cookie'] = WEB_COOKIE;
     var resp;
     try {
@@ -912,53 +927,77 @@
     var out = {
       'Content-Type': guessType(item.n),
       'Accept-Ranges': 'bytes',
-      'Content-Length': headerValue(resp.headers, 'content-length') || String(r.end - r.start + 1),
-      'Content-Range': headerValue(resp.headers, 'content-range') || ('bytes ' + r.start + '-' + r.end + '/' + fileSize)
+      'Content-Length': headerValue(resp.headers, 'content-length') || String(end - start + 1),
+      'Content-Range': headerValue(resp.headers, 'content-range') || ('bytes ' + start + '-' + end + '/' + fileSize)
     };
     var etag = headerValue(resp.headers, 'etag');
     if (etag) out['ETag'] = etag;
     respond(206, out, resp.body);
     return true;
   }
+  async function proxyRange(dl, rangeRaw, item) {
+    var fileSize = item && item.s ? Number(item.s) : 0;
+    if (!fileSize || fileSize <= 0) return false;
+    var r = parseRange(rangeRaw, fileSize);
+    if (!r) {
+      respond(416, { 'Content-Range': 'bytes */' + fileSize, 'Accept-Ranges': 'bytes', 'Content-Length': '0' }, '');
+      return true;
+    }
+    return proxyBytes(dl, r.start, r.end, item);
+  }
 
   async function handleGet(pathSegs) {
     var res = await resolvePath(pathSegs);
     if (!res) { fail(404, 'Not Found'); return; }
     if (res.item.d === 1) { fail(405, 'This is a folder'); return; }
-    // Playback: if transcoding is ON (default), try the TV streaming URL
-    // first (transcoded, FAST, highest quality) and fall back to the TV
-    // download URL (original, slow). If transcoding is OFF, play the
-    // original file: try the web API download URL first (FAST, original
-    // quality — the same URL the Quark App and OpenList use), falling
-    // back to the TV download URL (original, slow). The web URL only
-    // works when the CDN request carries the Cookie. Rex's probe
-    // (plain GET) carries one and succeeds via a 302; its player's
-    // Range requests do not, so they are proxied through this script
-    // (proxyRange) instead of being 302'd. Note: the TV URL is
-    // throttled to ~100KB/s by the URL itself (its signed parameters
-    // mark it as a TV download); changing the User-Agent does not
-    // bypass it. Both URLs are signed public URLs.
-    var dl = null;
+    var method = (($request.method || 'GET') + '').toUpperCase();
+    // Transcoding ON (default): TV streaming URL (transcoded, FAST,
+    // highest quality), falling back to the TV download URL
+    // (original, slow), both via a 302 — that path already works,
+    // so it is left alone.
     if (transcodeEnabled()) {
-      dl = await tvStreaming(res.fid);
+      var dl = await tvStreaming(res.fid);
       if (!dl) dl = await tvDownload(res.fid);
-    } else {
-      dl = await webDownload(res.fid);
-      if (!dl) dl = await tvDownload(res.fid);
+      if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
+      respond(302, { 'Location': dl }, '');
+      return;
     }
-    if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
-    // Original quality + a Range request: proxy the bytes (see above).
-    // Transcoding keeps the 302, and so does a plain GET (the probe).
-    if (!transcodeEnabled()) {
-      var method = (($request.method || 'GET') + '').toUpperCase();
-      var rangeRaw = (method === 'GET') ? headerValue($request.headers, 'range') : null;
-      if (rangeRaw) {
-        var proxied = await proxyRange(dl, rangeRaw, res.item);
-        if (proxied) return;
-        // proxy failed: fall through to the 302 (old behaviour).
-      }
+    // Original quality (transcoding OFF): NEVER a 302 (see above).
+    // The web API download URL is FAST and original (same as the
+    // Quark App and OpenList); fall back to the TV download URL
+    // (original, slow, ~100KB/s — the throttle is tied to the TV
+    // URL itself, not the User-Agent). HEAD returns the file
+    // headers directly; a Range request returns that range as a
+    // 206; a plain GET returns the first chunk as a 206, and the
+    // player then asks for the following ranges here.
+    var fileSize = res.item.s ? Number(res.item.s) : 0;
+    if (!fileSize || fileSize <= 0) {
+      // Cannot proxy without a known size: fall back to the old 302.
+      var dl0 = await webDownload(res.fid);
+      if (!dl0) dl0 = await tvDownload(res.fid);
+      if (!dl0) { fail(502, 'Could not get a download link from Quark'); return; }
+      respond(302, { 'Location': dl0 }, '');
+      return;
     }
-    respond(302, { 'Location': dl }, '');
+    if (method === 'HEAD') {
+      respond(200, { 'Content-Type': guessType(res.item.n), 'Content-Length': String(fileSize), 'Accept-Ranges': 'bytes' }, '');
+      return;
+    }
+    var rangeRaw = headerValue($request.headers, 'range');
+    var webDl = await webDownload(res.fid);
+    async function tryUrl(dl) {
+      if (!dl) return false;
+      if (rangeRaw) return proxyRange(dl, rangeRaw, res.item);
+      var end = Math.min(PROXY_CHUNK_MAX - 1, fileSize - 1);
+      if (end < 0) return false;
+      return proxyBytes(dl, 0, end, res.item);
+    }
+    if (await tryUrl(webDl)) return;
+    // Web URL failed (e.g. Cookie invalid -> CDN 412): fall back to
+    // the TV download URL, still proxied (slow, but works).
+    var tvDl = await tvDownload(res.fid);
+    if (await tryUrl(tvDl)) return;
+    fail(502, 'Could not get a download link from Quark');
   }
 
   // ---------- main ----------
