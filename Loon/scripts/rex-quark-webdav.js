@@ -1,5 +1,10 @@
 // rex-quark-webdav.js
-// Version: 2.4.1 (2026-12-10)
+// Version: 2.4.2 (2026-12-10)
+//   2.4.2 - Option 3 for the 100KB/s original-quality throttle: TV only,
+//           no web Cookie. The TV download URL is now returned as plain
+//           HTTP so Loon can intercept it and rewrite the User-Agent to
+//           Quark's own UA (rex-quark-cdn-headers.js) without MITM.
+//           The web API / web Cookie path is removed entirely.
 //   2.4.1 - The web API URL is now returned as plain HTTP (downgraded
 //           from HTTPS) so Loon can intercept the CDN request and
 //           inject the Cookie WITHOUT MITM. v2.4.0 returned HTTPS, but
@@ -122,7 +127,6 @@
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
-  var WEB_COOKIE_KEY = 'qv:web:cookie';       // Quark web Cookie (for fast playback)
   var NOTIFY_KEY = 'qv:notify401:';
   var NOTIFY_THROTTLE_MS = 60 * 60 * 1000;   // notify about an expired token at most once an hour
   var MAX_ENTRIES = 10000;                    // cap for Depth: infinity responses
@@ -149,13 +153,6 @@
   // and stay in $persistentStore, never in this file.
   var TV_DEVICE_ID = '356fd4fcb7898812e93034ca1db5c402';
 
-  // Quark web API (same values OpenList's quark_uc driver uses). The web
-  // download URL is FAST (like the Quark App and OpenList), while the TV
-  // API download URL is throttled to ~100KB/s. The web API needs a Cookie.
-  var WEB_API = 'https://drive.quark.cn';
-  var WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
-  var WEB_REFERER = 'https://pan.quark.cn';
-  var WEB_COOKIE = '';
   var TV_DEVICE = {
     deviceBrand: 'Xiaomi', platform: 'tv', deviceName: 'M2004J7AC',
     deviceModel: 'M2004J7AC', buildDevice: 'M2004J7AC', buildProduct: 'M2004J7AC',
@@ -548,44 +545,21 @@
   }
 
   // Original-file download URL (no size limit, unlike the web API).
-  // Reliable via 302 but throttled to ~100KB/s, so it is only a fallback.
+  // Downgraded to plain HTTP so Loon can intercept the CDN request
+  // and rewrite the User-Agent to Quark's own UA without MITM.
+  // The CDN throttles the TV download to ~100KB/s for non-Quark
+  // clients; using Quark's UA may avoid that throttle. If the CDN
+  // ever requires HTTPS, this will fail and the caller falls back
+  // (there is no fallback for the original file itself).
   async function tvDownload(fid) {
     var j = await tvRequest('GET', '/file', {
       method: 'download', group_by: 'source', fid: String(fid),
       resolution: 'low,normal,high,super,2k,4k', support: 'dolby_vision'
     });
     var url = j && j.data && j.data.download_url;
-    return url || null;
-  }
-
-  // Web API download URL (FAST, like the Quark App and OpenList). Needs a
-  // Cookie. Returns null on any failure (e.g. size limit code 23018, or
-  // an expired Cookie) so the caller can fall back to the TV API.
-  // The returned URL is a signed URL; Rex follows the 302 to it directly.
-  // Downgrade to HTTP: Loon can intercept plain-HTTP CDN requests and
-  // inject the Cookie without MITM. The CDN returns 412 when the Cookie
-  // is missing, so the Cookie (added by rex-quark-cdn-headers.js) is
-  // what matters, not the scheme.
-  async function webDownload(fid) {
-    if (!WEB_COOKIE) return null;
-    try {
-      var r = await httpReq('post', {
-        url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
-        headers: {
-          'Cookie': WEB_COOKIE,
-          'Referer': WEB_REFERER,
-          'User-Agent': WEB_UA,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ fids: [String(fid)] }),
-        timeout: HTTP_TIMEOUT_MS
-      });
-      var j = safeJson(r.body);
-      var url = j && j.data && j.data[0] && j.data[0].download_url;
-      if (!url) return null;
-      if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
-      return url;
-    } catch (e) { return null; }
+    if (!url) return null;
+    if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
+    return url;
   }
 
   // ---------- listing cache ----------
@@ -821,20 +795,19 @@
     // Playback: if transcoding is ON (default), try the TV streaming URL
     // first (transcoded, FAST, highest quality) and fall back to the TV
     // download URL (original, slow). If transcoding is OFF, play the
-    // original file: try the web API download URL first (FAST, original
-    // quality — the same URL the Quark App and OpenList use), falling
-    // back to the TV download URL (original, slow). The web URL only
-    // works when Loon injects the Cookie into the CDN request (MITM +
-    // rex-quark-cdn-headers.js); without a stored Cookie it is skipped
-    // and the TV download is used directly. Both URLs are signed public
-    // URLs; Rex follows the 302 to them directly.
+    // original file via the TV download URL only. Loon intercepts the
+    // CDN request and rewrites the User-Agent to Quark's own UA
+    // (rex-quark-cdn-headers.js), which may bypass the ~100KB/s throttle
+    // the CDN applies to non-Quark clients. No web Cookie is involved;
+    // the URL is returned as plain HTTP so Loon can intercept it
+    // without MITM. Both URLs are signed public URLs; Rex follows the
+    // 302 to them directly.
     var dl = null;
     if (transcodeEnabled()) {
       dl = await tvStreaming(res.fid);
       if (!dl) dl = await tvDownload(res.fid);
     } else {
-      dl = await webDownload(res.fid);
-      if (!dl) dl = await tvDownload(res.fid);
+      dl = await tvDownload(res.fid);
     }
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
     respond(302, { 'Location': dl }, '');
@@ -865,7 +838,6 @@
     }
     TV_AT = storeRead(TV_AT_KEY);
     TV_RT = storeRead(TV_RT_KEY);
-    WEB_COOKIE = storeRead(WEB_COOKIE_KEY) || '';
     // Device id priority:
     // 1. 3rd part of the password "<access>|<refresh>|<device_id>" (explicit
     //    override, e.g. after a fresh QR login with a new device).
@@ -873,11 +845,6 @@
     //    device. Never generate a random device id: a random id registers
     //    as a NEW TV device and exceeds Quark's 2-device limit (errno
     //    32009). This also repairs the random id v2.0.0/v2.0.1 stored.
-    // The password may also carry a web Cookie for FAST playback:
-    // "<access>|<refresh>|<Cookie>" (the Cookie is the 3rd part when it
-    // looks like a Cookie — long and containing ';' — or the 4th part).
-    // The web API download URL is fast (like the Quark App and OpenList);
-    // without a Cookie, playback falls back to the TV API (~100KB/s).
     var pwDev = null;
     if (authPw && authPw.indexOf('|') >= 0) {
       var parts = authPw.split('|');
@@ -891,10 +858,7 @@
       for (var pi = 2; pi < parts.length; pi++) {
         var seg = (parts[pi] || '').trim();
         if (!seg) continue;
-        if (seg.indexOf(';') >= 0 || seg.length > 200) {
-          // A web Cookie (long, "k=v; k=v; ...").
-          if (seg !== WEB_COOKIE) { WEB_COOKIE = seg; storeWrite(WEB_COOKIE_KEY, seg); }
-        } else if (/^[0-9a-fA-F]{32}$/.test(seg)) {
+        if (/^[0-9a-fA-F]{32}$/.test(seg)) {
           // A device id override.
           pwDev = seg;
         }
