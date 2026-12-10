@@ -1,5 +1,5 @@
 #!name=Quark WebDAV for Rex
-#!desc=把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填夸克 Cookie。
+#!desc=v1.2.0 把夸克网盘扮成 WebDAV，供 Rex 挂载刮削。Rex 里添加 WebDAV：地址 http://quark.example.com，密码填夸克 Cookie。
 #!author=Muse
 #!system=iOS
 #!date=2026-12-10
