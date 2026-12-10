@@ -1,5 +1,16 @@
 // rex-quark-webdav.js
-// Version: 2.7.0 (2026-12-10)
+// Version: 2.8.0 (2026-12-10)
+//   2.8.0 - Binary-data fix. v2.7.0 fetched valid MP4 from the CDN
+//           (21:40 capture: 206, 10MB, ftyp/moov intact) yet playback
+//           still failed: the bytes Rex received were garbled. Cause:
+//           $httpClient returns the body as a string unless
+//           'binary-mode': true is passed, and converting binary
+//           video to a UTF-8 string corrupts it. The proxy fetch now
+//           passes 'binary-mode': true so the data comes back as a
+//           Uint8Array, which is the $done response body (the script
+//           has binary-body-mode=true). Chunk size also cut from 10MB
+//           to 1MB: Loon's iOS script body limit is 512KB and a 10MB
+//           $done body is far too large for the script engine.
 //   2.7.0 - Never 302 for original quality. v2.6.0 proxied Range
 //           requests but still 302'd the plain GET, so the player
 //           followed the 302 to the CDN and its Range requests went
@@ -878,20 +889,27 @@
   // each Range from the CDN with the Cookie and streams the bytes to
   // the player. Rex cannot do that via a 302: a 302 hands the CDN URL
   // to AVPlayer, whose Range requests then go straight to the CDN
-  // (Rex UA, no Cookie) and 412 — the proxy never sees them. That is
-  // exactly what the 21:28 capture shows (Range bytes=0- to dl-pc-zb,
-  // Rex-Standard/1.2, no Cookie, 412): the request bypassed this
-  // script entirely, so the Cookie/UA/Referer this script would send
-  // were never the problem. So for original quality (transcoding
-  // OFF) this script NEVER returns a 302: quark.example.com stays
-  // the media URL and every request is answered here — HEAD returns
-  // the file headers, a Range request returns that range as a 206,
-  // and a plain GET returns the first chunk as a 206 (the player
-  // then asks for the following ranges here). This mirrors OpenList.
-  // Each proxied chunk is capped at 10MB (the same chunk size
-  // OpenList serves). Requires binary-body-mode=true on the script
-  // (see the plugin) so the video bytes pass through uncorrupted.
-  var PROXY_CHUNK_MAX = 10485760; // 10MB
+  // (Rex UA, no Cookie) and 412 — the proxy never sees them. So for
+  // original quality (transcoding OFF) this script NEVER returns a
+  // 302: quark.example.com stays the media URL and every request is
+  // answered here — HEAD returns the file headers, a Range request
+  // returns that range as a 206, and a plain GET returns the first
+  // chunk as a 206 (the player then asks for the following ranges
+  // here). This mirrors OpenList.
+  // BINARY DATA (v2.8.0 fix): the CDN fetch MUST use
+  // 'binary-mode': true in the $httpClient options, so the video
+  // bytes come back as a Uint8Array. Without it $httpClient returns
+  // the body as a string, and converting binary video to a UTF-8
+  // string corrupts it (invalid sequences are dropped/replaced) —
+  // the CDN returned valid MP4 (21:40 capture proves it) yet
+  // playback still failed, because the bytes Rex received were
+  // garbled. The $done response body is that Uint8Array (the script
+  // has binary-body-mode=true, so Loon sends it as binary).
+  // CHUNK SIZE: capped at 1MB. Loon's iOS script body limit is
+  // 512KB and a 10MB $done body is far too large for the script
+  // engine; 1MB chunks are small enough to pass through reliably
+  // and large enough to stream smoothly.
+  var PROXY_CHUNK_MAX = 1048576; // 1MB
   function parseRange(rangeRaw, fileSize) {
     var m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeRaw || '').trim());
     if (!m) return null;
@@ -921,7 +939,7 @@
     if (WEB_COOKIE) headers['Cookie'] = WEB_COOKIE;
     var resp;
     try {
-      resp = await httpReq('get', { url: dl, headers: headers, timeout: 30000 });
+      resp = await httpReq('get', { url: dl, headers: headers, timeout: 30000, 'binary-mode': true });
     } catch (e) { return false; }
     if (!resp || resp.status !== 206) return false;
     var out = {
