@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.11.1 (2026-12-10)
+// Version: 2.11.3 (2026-12-10)
+//   2.11.3 - Revert the TV-first 302 experiment (never pushed; the
+//           user declined that push). "302直链" is back to web URL
+//           first, TV as fallback. (The Rewrite scoping fix is in
+//           the .plugin file, v2.11.3.)
 //   2.11.1 - Revert 2.11.0: the size-aware 302 is removed at the
 //           user's request. "302直链" is back to plain behaviour:
 //           any file goes 302 when the switch is ON (no 256MB
