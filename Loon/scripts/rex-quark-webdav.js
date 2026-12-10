@@ -1,5 +1,10 @@
 // rex-quark-webdav.js
-// Version: 2.3.0 (2026-12-10)
+// Version: 2.3.1 (2026-12-10)
+//   2.3.1 - Transcode quality is now selectable in Loon: the plugin
+//           has a "转码清晰度" dropdown (自动最高/4k/2k/super/high/
+//           normal/low, default 自动最高). Choosing one uses that
+//           resolution when available, otherwise the highest available.
+//           Default remains the highest available quality.
 //   2.3.0 - Loon transcode switch: the plugin now exposes a "转码播放"
 //           switch ([Argument], default ON). ON = TV streaming at the
 //           highest available quality (fast); OFF = original file via
@@ -495,9 +500,10 @@
 
   // TV streaming URL (transcoded, FAST). The TV API 'streaming' method
   // returns a video_info list with one entry per resolution
-  // (low/normal/high/super/2k/4k). Pick the highest quality that is
-  // actually available (accessable and has a URL), so playback is as
-  // clear as possible. Falls back to the first entry with a URL.
+  // (low/normal/high/super/2k/4k). If a specific quality is chosen in
+  // the Loon plugin settings, use that resolution when available;
+  // otherwise use the highest available quality (4k > 2k > super >
+  // high > normal > low), skipping entries that are not playable.
   var STREAM_QUALITY = { '4k': 6, '2k': 5, 'super': 4, 'high': 3, 'normal': 2, 'low': 1 };
   async function tvStreaming(fid) {
     var j = await tvRequest('GET', '/file', {
@@ -505,6 +511,7 @@
       resolution: 'low,normal,high,super,2k,4k', support: 'dolby_vision'
     });
     var infos = (j && j.data && j.data.video_info) || [];
+    var want = preferredQuality();
     var best = null, bestRank = -1, bestSize = -1;
     for (var i = 0; i < infos.length; i++) {
       var v = infos[i];
@@ -512,6 +519,8 @@
       if (v.accessable === 0) continue; // not playable
       var rank = STREAM_QUALITY[String(v.resolution || '').toLowerCase()] || 0;
       var size = (typeof v.size === 'number') ? v.size : -1;
+      // Exact match for a chosen quality wins immediately.
+      if (want !== 'auto' && String(v.resolution || '').toLowerCase() === want) return v.url;
       if (rank > bestRank || (rank === bestRank && size > bestSize)) {
         best = v.url; bestRank = rank; bestSize = size;
       }
@@ -737,34 +746,55 @@
     respond(207, { 'Content-Type': 'application/xml; charset=utf-8', 'DAV': '1, 2' }, buildMultistatus(entries));
   }
 
-  // ---------- transcode preference ----------
-  // The plugin exposes a "转码播放" switch in Loon ([Argument]).
-  // Its value arrives as $argument.transcode ("true"/"false" or
-  // boolean). If $argument is unavailable, fall back to a stored
-  // preference (qv:transcode); default is ON (transcode, highest
-  // quality). ON = TV streaming (fast, highest quality); OFF = TV
-  // download (original file, slow).
-  function transcodeEnabled() {
+  // ---------- plugin arguments ----------
+  // The plugin exposes switches in Loon ([Argument]): "转码播放"
+  // (transcode) and "转码清晰度" (quality). Values arrive as
+  // $argument.transcode / $argument.quality ("true"/"false" or boolean
+  // for the switch; a resolution string for quality), or positionally
+  // as an array in the order they are declared. If $argument is
+  // unavailable, fall back to stored preferences (qv:transcode,
+  // qv:quality); defaults are transcode ON and quality "auto" (highest).
+  function getArg(name, index) {
     try {
       var a = (typeof $argument !== 'undefined') ? $argument : null;
-      if (a) {
-        var v = (a && typeof a === 'object' && ('transcode' in a)) ? a.transcode : a;
-        if (typeof v === 'boolean') return v;
-        if (typeof v === 'string') {
-          var s = v.trim().toLowerCase();
-          if (s === 'true' || s === '1' || s === 'on') return true;
-          if (s === 'false' || s === '0' || s === 'off') return false;
-        }
-        if (Array.isArray(v) && v.length > 0) {
-          var first = String(v[0]).trim().toLowerCase();
-          if (first === 'true' || first === '1' || first === 'on') return true;
-          if (first === 'false' || first === '0' || first === 'off') return false;
-        }
+      if (a && typeof a === 'object') {
+        if (name in a) return a[name];
+        if (Array.isArray(a) && a.length > index) return a[index];
       }
-    } catch (e) { /* fall through to stored preference */ }
+      if (typeof a === 'string') return a; // single positional value
+    } catch (e) { /* fall through */ }
+    return undefined;
+  }
+  function argBool(v, defVal) {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      var s = v.trim().toLowerCase();
+      if (s === 'true' || s === '1' || s === 'on') return true;
+      if (s === 'false' || s === '0' || s === 'off') return false;
+    }
+    return defVal;
+  }
+  function transcodeEnabled() {
+    var v = getArg('transcode', 0);
+    if (v !== undefined) return argBool(v, true);
     var stored = storeRead('qv:transcode');
     if (stored === '0' || stored === 'false' || stored === 'off') return false;
     return true; // default ON
+  }
+  function preferredQuality() {
+    var v = getArg('quality', 1);
+    if (v !== undefined && v !== null) {
+      var s = String(v).trim().toLowerCase();
+      if (s === 'auto' || s === '自动最高' || s === 'auto_highest' || s === '') return 'auto';
+      if (STREAM_QUALITY[s] !== undefined) return s;
+    }
+    var stored = storeRead('qv:quality');
+    if (stored) {
+      var t = String(stored).trim().toLowerCase();
+      if (t === 'auto' || t === '') return 'auto';
+      if (STREAM_QUALITY[t] !== undefined) return t;
+    }
+    return 'auto'; // default: highest available
   }
 
   async function handleGet(pathSegs) {
