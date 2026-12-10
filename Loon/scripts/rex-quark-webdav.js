@@ -1,5 +1,12 @@
 // rex-quark-webdav.js
-// Version: 2.0.1 (2026-12-10)
+// Version: 2.0.2 (2026-12-10)
+//   2.0.2 - Fix "设备数超限" (errno 32009): the script generated a random
+//           device id on first run, which Quark counts as a NEW TV device
+//           and exceeds the 2-device TV limit. Now it uses the QR-login
+//           device id (the device the user actually scanned with) and
+//           resets any stale random id stored by v2.0.0/v2.0.1. A 3-part
+//           password "<access>|<refresh>|<device_id>" still overrides it
+//           after a fresh QR login.
 //   2.0.1 - Fix HTTP 500 on every request: Loon's JavaScriptCore has no
 //           `URL` / URLSearchParams globals, so `new URL()` in tvRequest
 //           threw before any API call. Build the TV API URL by string
@@ -57,6 +64,14 @@
   var TV_SIGN_KEY = 'kw2dvtd7p4t3pjl2d9ed9yc8yej8kw2d';
   var TV_APP_VER = '1.5.6';
   var TV_CHANNEL = 'CP';
+  // Device id used for the QR login on 2026-12-10 (the one the user scanned).
+  // IMPORTANT: Quark TV allows at most 2 TV devices. The script must use
+  // THIS device id (the logged-in device), not a random one — a random
+  // device id registers as a NEW device and exceeds the limit (errno 32009
+  // "设备数超限"). The device id is not a secret (it is sent in plain text
+  // in every API request URL); the access/refresh tokens are the credentials
+  // and stay in $persistentStore, never in this file.
+  var TV_DEVICE_ID = '3ff1e90329a732fb4b1dc267a6ef14a6';
   var TV_DEVICE = {
     deviceBrand: 'Xiaomi', platform: 'tv', deviceName: 'M2004J7AC',
     deviceModel: 'M2004J7AC', buildDevice: 'M2004J7AC', buildProduct: 'M2004J7AC',
@@ -617,7 +632,14 @@
     }
     TV_AT = storeRead(TV_AT_KEY);
     TV_RT = storeRead(TV_RT_KEY);
-    TV_DEV = storeRead(TV_DEV_KEY);
+    // Device id priority:
+    // 1. 3rd part of the password "<access>|<refresh>|<device_id>" (explicit
+    //    override, e.g. after a fresh QR login with a new device).
+    // 2. The QR-login device id (hardcoded TV_DEVICE_ID) — the logged-in
+    //    device. Never generate a random device id: a random id registers
+    //    as a NEW TV device and exceeds Quark's 2-device limit (errno
+    //    32009). This also repairs the random id v2.0.0/v2.0.1 stored.
+    var pwDev = null;
     if (authPw && authPw.indexOf('|') >= 0) {
       var parts = authPw.split('|');
       var at = (parts[0] || '').trim();
@@ -627,10 +649,15 @@
         storeWrite(TV_AT_KEY, at);
         storeWrite(TV_RT_KEY, rt);
       }
+      pwDev = (parts[2] || '').trim() || null;
+      if (pwDev) {
+        TV_DEV = pwDev;
+        storeWrite(TV_DEV_KEY, pwDev);
+      }
     }
-    if (!TV_DEV) {
-      TV_DEV = randomHex(16);
-      storeWrite(TV_DEV_KEY, TV_DEV);
+    if (!pwDev) {
+      TV_DEV = TV_DEVICE_ID;
+      if (storeRead(TV_DEV_KEY) !== TV_DEVICE_ID) storeWrite(TV_DEV_KEY, TV_DEVICE_ID);
     }
 
     if (method === 'OPTIONS') {
