@@ -1,5 +1,14 @@
 // rex-quark-webdav.js
-// Version: 2.11.3 (2026-12-10)
+// Version: 2.11.4 (2026-12-10)
+//   2.11.4 - Revert the chunk size from 16MB back to 8MB. 16MB
+//           (v2.9.0) was never cleanly confirmed to play; with
+//           v2.11.3 the player now spins then fails on 302-OFF.
+//           The plugin fetches the full 16MB from the CDN fine
+//           (206, auth success, valid data), so the failure is in
+//           returning it to the player — Loon's $done response
+//           body is size-limited (docs mention 10MB on macOS,
+//           512KB on iOS for script bodies), and 16MB likely
+//           exceeds it on iOS. 8MB played fine in v2.8.1.
 //   2.11.3 - Revert the TV-first 302 experiment (never pushed; the
 //           user declined that push). "302直链" is back to web URL
 //           first, TV as fallback. (The Rewrite scoping fix is in
@@ -983,13 +992,15 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: 16MB. v2.8.1 used 8MB; the phone ran cool but the
-  // player could not buffer far ahead (8MB is only a few seconds of
-  // video). 16MB doubles the buffer per request (~85 requests for a
-  // 1.7GB file) and is still well under Loon's 10MB macOS body
-  // limit; the iOS 512KB limit is about the request body the script
-  // reads, not the $done response.
-  var PROXY_CHUNK_MAX = 16777216; // 16MB
+  // CHUNK SIZE: 8MB. v2.9.0 raised this to 16MB at the user's
+  // request, but 16MB was never cleanly confirmed to play, and
+  // with v2.11.3 the player spins then fails on 302-OFF even
+  // though the plugin fetches the full 16MB from the CDN fine.
+  // The old comment claiming 16MB is "well under Loon's 10MB
+  // macOS body limit" was wrong arithmetic (16 > 10); Loon's
+  // $done response body is size-limited, and 16MB likely exceeds
+  // it on iOS. 8MB played fine in v2.8.1, so back to 8MB.
+  var PROXY_CHUNK_MAX = 8388608; // 8MB
   function parseRange(rangeRaw, fileSize) {
     var m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeRaw || '').trim());
     if (!m) return null;
