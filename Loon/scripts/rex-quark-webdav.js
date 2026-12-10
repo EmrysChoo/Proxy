@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.0.3 (2026-12-10)
+// Version: 2.1.0 (2026-12-10)
+//   2.1.0 - Fast playback via the web API (like the Quark App and
+//           OpenList). The TV API download URL is throttled to ~100KB/s,
+//           while the web API download URL is fast. Playback now tries
+//           the web API first (needs a Cookie) and falls back to the TV
+//           API. Password format: "<access>|<refresh>|<Cookie>" — paste
+//           the TV token plus the Quark web Cookie into Rex's WebDAV
+//           password. Without a Cookie, playback still works via the TV
+//           API (slow). Listing still uses the TV API.
 //   2.0.3 - Fix "设备数超限" (errno 32009): the QR-login device id
 //           (3ff1e90...) is REJECTED by the TV API even though the user
 //           scanned that QR code — the account's 2 TV-device slots are
@@ -55,6 +63,7 @@
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
+  var WEB_COOKIE_KEY = 'qv:web:cookie';       // Quark web Cookie (for fast playback)
   var NOTIFY_KEY = 'qv:notify401:';
   var NOTIFY_THROTTLE_MS = 60 * 60 * 1000;   // notify about an expired token at most once an hour
   var MAX_ENTRIES = 10000;                    // cap for Depth: infinity responses
@@ -78,6 +87,14 @@
   // every API request URL); the access/refresh tokens are the credentials
   // and stay in $persistentStore, never in this file.
   var TV_DEVICE_ID = '356fd4fcb7898812e93034ca1db5c402';
+
+  // Quark web API (same values OpenList's quark_uc driver uses). The web
+  // download URL is FAST (like the Quark App and OpenList), while the TV
+  // API download URL is throttled to ~100KB/s. The web API needs a Cookie.
+  var WEB_API = 'https://drive.quark.cn';
+  var WEB_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
+  var WEB_REFERER = 'https://pan.quark.cn';
+  var WEB_COOKIE = '';
   var TV_DEVICE = {
     deviceBrand: 'Xiaomi', platform: 'tv', deviceName: 'M2004J7AC',
     deviceModel: 'M2004J7AC', buildDevice: 'M2004J7AC', buildProduct: 'M2004J7AC',
@@ -445,6 +462,30 @@
     return url || null;
   }
 
+  // Web API download URL (FAST, like the Quark App and OpenList). Needs a
+  // Cookie. Returns null on any failure (e.g. size limit code 23018, or
+  // an expired Cookie) so the caller can fall back to the TV API.
+  // The returned URL is a signed URL; Rex follows the 302 to it directly.
+  async function webDownload(fid) {
+    if (!WEB_COOKIE) return null;
+    try {
+      var r = await httpReq('post', {
+        url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
+        headers: {
+          'Cookie': WEB_COOKIE,
+          'Referer': WEB_REFERER,
+          'User-Agent': WEB_UA,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ fids: [String(fid)] }),
+        timeout: HTTP_TIMEOUT_MS
+      });
+      var j = safeJson(r.body);
+      var url = j && j.data && j.data[0] && j.data[0].download_url;
+      return url || null;
+    } catch (e) { return null; }
+  }
+
   // ---------- listing cache ----------
   function cacheKey(fid) { return CACHE_PREFIX + fid; }
   function readCache(fid) {
@@ -603,13 +644,13 @@
     var res = await resolvePath(pathSegs);
     if (!res) { fail(404, 'Not Found'); return; }
     if (res.item.d === 1) { fail(405, 'This is a folder'); return; }
-    var dl = await tvDownload(res.fid);
+    // Playback: try the web API download URL first (FAST, like the Quark
+    // App and OpenList), fall back to the TV API download URL (works but
+    // throttled to ~100KB/s). Both are original quality. The URL is a
+    // signed public URL; Rex follows the 302 to it directly.
+    var dl = await webDownload(res.fid);
+    if (!dl) dl = await tvDownload(res.fid);
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
-    // 302 redirect to the TV download URL (original file, no size limit).
-    // The TV download URL is a signed public URL: the CDN serves it
-    // directly (verified: HEAD returns 200 with the full file size, no
-    // auth headers needed), so Rex can follow the redirect on its own.
-    // This is the same approach the earlier quarkDav Worker used.
     respond(302, { 'Location': dl }, '');
   }
 
@@ -638,6 +679,7 @@
     }
     TV_AT = storeRead(TV_AT_KEY);
     TV_RT = storeRead(TV_RT_KEY);
+    WEB_COOKIE = storeRead(WEB_COOKIE_KEY) || '';
     // Device id priority:
     // 1. 3rd part of the password "<access>|<refresh>|<device_id>" (explicit
     //    override, e.g. after a fresh QR login with a new device).
@@ -645,6 +687,11 @@
     //    device. Never generate a random device id: a random id registers
     //    as a NEW TV device and exceeds Quark's 2-device limit (errno
     //    32009). This also repairs the random id v2.0.0/v2.0.1 stored.
+    // The password may also carry a web Cookie for FAST playback:
+    // "<access>|<refresh>|<Cookie>" (the Cookie is the 3rd part when it
+    // looks like a Cookie — long and containing ';' — or the 4th part).
+    // The web API download URL is fast (like the Quark App and OpenList);
+    // without a Cookie, playback falls back to the TV API (~100KB/s).
     var pwDev = null;
     if (authPw && authPw.indexOf('|') >= 0) {
       var parts = authPw.split('|');
@@ -655,7 +702,17 @@
         storeWrite(TV_AT_KEY, at);
         storeWrite(TV_RT_KEY, rt);
       }
-      pwDev = (parts[2] || '').trim() || null;
+      for (var pi = 2; pi < parts.length; pi++) {
+        var seg = (parts[pi] || '').trim();
+        if (!seg) continue;
+        if (seg.indexOf(';') >= 0 || seg.length > 200) {
+          // A web Cookie (long, "k=v; k=v; ...").
+          if (seg !== WEB_COOKIE) { WEB_COOKIE = seg; storeWrite(WEB_COOKIE_KEY, seg); }
+        } else if (/^[0-9a-fA-F]{32}$/.test(seg)) {
+          // A device id override.
+          pwDev = seg;
+        }
+      }
       if (pwDev) {
         TV_DEV = pwDev;
         storeWrite(TV_DEV_KEY, pwDev);
