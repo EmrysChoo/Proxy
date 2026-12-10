@@ -1,5 +1,11 @@
 // rex-quark-webdav.js
-// Version: 2.0.2 (2026-12-10)
+// Version: 2.0.3 (2026-12-10)
+//   2.0.3 - Fix "设备数超限" (errno 32009): the QR-login device id
+//           (3ff1e90...) is REJECTED by the TV API even though the user
+//           scanned that QR code — the account's 2 TV-device slots are
+//           already taken by other ids. Use the device id that the API
+//           actually accepts (356fd4fc..., verified live for both list
+//           and download). A random device id also fails (new device).
 //   2.0.2 - Fix "设备数超限" (errno 32009): the script generated a random
 //           device id on first run, which Quark counts as a NEW TV device
 //           and exceeds the 2-device TV limit. Now it uses the QR-login
@@ -64,14 +70,14 @@
   var TV_SIGN_KEY = 'kw2dvtd7p4t3pjl2d9ed9yc8yej8kw2d';
   var TV_APP_VER = '1.5.6';
   var TV_CHANNEL = 'CP';
-  // Device id used for the QR login on 2026-12-10 (the one the user scanned).
-  // IMPORTANT: Quark TV allows at most 2 TV devices. The script must use
-  // THIS device id (the logged-in device), not a random one — a random
-  // device id registers as a NEW device and exceeds the limit (errno 32009
-  // "设备数超限"). The device id is not a secret (it is sent in plain text
-  // in every API request URL); the access/refresh tokens are the credentials
+  // Device id the TV API actually accepts (verified live 2026-12-10).
+  // The QR-login device id (3ff1e90...) is REJECTED with errno 32009
+  // "设备数超限" — the account's 2 TV-device slots are already taken by
+  // other ids. A random device id also fails (it registers as a NEW
+  // device). The device id is not a secret (it is sent in plain text in
+  // every API request URL); the access/refresh tokens are the credentials
   // and stay in $persistentStore, never in this file.
-  var TV_DEVICE_ID = '3ff1e90329a732fb4b1dc267a6ef14a6';
+  var TV_DEVICE_ID = '356fd4fcb7898812e93034ca1db5c402';
   var TV_DEVICE = {
     deviceBrand: 'Xiaomi', platform: 'tv', deviceName: 'M2004J7AC',
     deviceModel: 'M2004J7AC', buildDevice: 'M2004J7AC', buildProduct: 'M2004J7AC',
