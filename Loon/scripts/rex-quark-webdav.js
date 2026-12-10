@@ -1,5 +1,14 @@
 // rex-quark-webdav.js
-// Version: 2.11.8 (2026-12-10)
+// Version: 2.11.9 (2026-12-10)
+//   2.11.9 - Playback stutters with 2MB chunks because every
+//           chunk paid its own web API round trip for the
+//           download URL (no cache since v2.11.7) and the player
+//           outruns the buffer. Re-add the $persistentStore URL
+//           cache (5 min per file) from v2.11.6: only the first
+//           request per file pays the API cost, the rest reuse
+//           the cached URL. Chunk stays 2MB (VPN memory safety).
+//           (The v2.11.6 slow startup that led to removing this
+//           cache turned out to be the Trakt script, 4.94s.)
 //   2.11.8 - The Loon VPN tunnel keeps restarting. Likely cause:
 //           Loon's Tunnel is an iOS Network Extension with a
 //           tight memory limit (~15MB); an 8MB video chunk in
@@ -264,6 +273,8 @@
   // ---------- config ----------
   var CACHE_TTL_MS = 10 * 60 * 1000;          // listing cache TTL (10 min)
   var CACHE_PREFIX = 'qv:cache:';
+  var DL_URL_PREFIX = 'qv:dl:';               // download-URL cache key prefix (persistent store)
+  var DL_URL_TTL_MS = 5 * 60 * 1000;           // download-URL cache TTL (5 min; the signed URL lives much longer)
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
@@ -724,6 +735,22 @@
   // what matters, not the scheme.
   async function webDownload(fid) {
     if (!WEB_COOKIE) return null;
+    // Cache the download URL in $persistentStore so each video
+    // chunk does NOT need its own API round trip. Without this,
+    // every 2MB chunk pays a full API call first, and the player
+    // outruns the buffer — playback stutters. The URL is cached
+    // 5 minutes per file (the signed URL lives much longer).
+    // NOTE: this cache was in v2.11.6 and removed in v2.11.7 on
+    // suspicion it slowed startup; the slow startup turned out
+    // to be the Trakt script (4.94s), not this cache.
+    var now = Date.now();
+    try {
+      var raw = storeRead(DL_URL_PREFIX + String(fid));
+      if (raw) {
+        var c = JSON.parse(raw);
+        if (c && c.url && (now - c.t) < DL_URL_TTL_MS) return c.url;
+      }
+    } catch (e) {}
     try {
       var r = await httpReq('post', {
         url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
@@ -740,6 +767,7 @@
       var url = j && j.data && j.data[0] && j.data[0].download_url;
       if (!url) return null;
       if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
+      storeWrite(DL_URL_PREFIX + String(fid), JSON.stringify({ url: url, t: now }));
       return url;
     } catch (e) { return null; }
   }
