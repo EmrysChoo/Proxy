@@ -1,5 +1,11 @@
 // rex-quark-webdav.js
-// Version: 2.2.4 (2026-12-10)
+// Version: 2.3.0 (2026-12-10)
+//   2.3.0 - Loon transcode switch: the plugin now exposes a "转码播放"
+//           switch ([Argument], default ON). ON = TV streaming at the
+//           highest available quality (fast); OFF = original file via
+//           TV download (slow, ~100KB/s). The switch value arrives as
+//           $argument.transcode; if unavailable, a stored preference
+//           (qv:transcode) is used; default is ON.
 //   2.2.4 - Transcoding quality: the streaming API returns one URL per
 //           resolution (low/normal/high/super/2k/4k). The script now
 //           picks the highest available quality (4k > 2k > super > high
@@ -731,18 +737,54 @@
     respond(207, { 'Content-Type': 'application/xml; charset=utf-8', 'DAV': '1, 2' }, buildMultistatus(entries));
   }
 
+  // ---------- transcode preference ----------
+  // The plugin exposes a "转码播放" switch in Loon ([Argument]).
+  // Its value arrives as $argument.transcode ("true"/"false" or
+  // boolean). If $argument is unavailable, fall back to a stored
+  // preference (qv:transcode); default is ON (transcode, highest
+  // quality). ON = TV streaming (fast, highest quality); OFF = TV
+  // download (original file, slow).
+  function transcodeEnabled() {
+    try {
+      var a = (typeof $argument !== 'undefined') ? $argument : null;
+      if (a) {
+        var v = (a && typeof a === 'object' && ('transcode' in a)) ? a.transcode : a;
+        if (typeof v === 'boolean') return v;
+        if (typeof v === 'string') {
+          var s = v.trim().toLowerCase();
+          if (s === 'true' || s === '1' || s === 'on') return true;
+          if (s === 'false' || s === '0' || s === 'off') return false;
+        }
+        if (Array.isArray(v) && v.length > 0) {
+          var first = String(v[0]).trim().toLowerCase();
+          if (first === 'true' || first === '1' || first === 'on') return true;
+          if (first === 'false' || first === '0' || first === 'off') return false;
+        }
+      }
+    } catch (e) { /* fall through to stored preference */ }
+    var stored = storeRead('qv:transcode');
+    if (stored === '0' || stored === 'false' || stored === 'off') return false;
+    return true; // default ON
+  }
+
   async function handleGet(pathSegs) {
     var res = await resolvePath(pathSegs);
     if (!res) { fail(404, 'Not Found'); return; }
     if (res.item.d === 1) { fail(405, 'This is a folder'); return; }
-    // Playback: try the TV streaming URL first (transcoded, FAST, reliable
-    // via 302). Fall back to the TV download URL (original file, reliable
-    // via 302 but throttled to ~100KB/s). The web API download URL is NOT
-    // used: it needs a Cookie header that Rex does not reliably send when
-    // following a 302, so it fails with 412. Both TV URLs are signed public
-    // URLs; Rex follows the 302 to them directly.
-    var dl = await tvStreaming(res.fid);
-    if (!dl) dl = await tvDownload(res.fid);
+    // Playback: if transcoding is ON (default), try the TV streaming URL
+    // first (transcoded, FAST, highest quality) and fall back to the TV
+    // download URL (original, slow). If transcoding is OFF, play the
+    // original file only (TV download). The web API download URL is NOT
+    // used: it needs a Cookie header Rex does not reliably send on a
+    // 302, so it fails with 412. Both TV URLs are signed public URLs;
+    // Rex follows the 302 to them directly.
+    var dl = null;
+    if (transcodeEnabled()) {
+      dl = await tvStreaming(res.fid);
+      if (!dl) dl = await tvDownload(res.fid);
+    } else {
+      dl = await tvDownload(res.fid);
+    }
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
     respond(302, { 'Location': dl }, '');
   }
