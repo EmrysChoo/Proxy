@@ -1,5 +1,12 @@
 // rex-quark-webdav.js
-// Version: 2.4.0 (2026-12-10)
+// Version: 2.4.1 (2026-12-10)
+//   2.4.1 - The web API URL is now returned as plain HTTP (downgraded
+//           from HTTPS) so Loon can intercept the CDN request and
+//           inject the Cookie WITHOUT MITM. v2.4.0 returned HTTPS, but
+//           the packet capture showed Rex still sending its own UA with
+//           no Cookie (412) — the MITM header script never ran, so
+//           MITM was not actually intercepting. Plain HTTP needs no
+//           certificate setup.
 //   2.4.0 - MITM fix for the 100KB/s original-quality throttle: when
 //           transcoding is OFF, playback now tries the web API download
 //           URL first (FAST, original — the Quark App / OpenList URL)
@@ -555,8 +562,10 @@
   // Cookie. Returns null on any failure (e.g. size limit code 23018, or
   // an expired Cookie) so the caller can fall back to the TV API.
   // The returned URL is a signed URL; Rex follows the 302 to it directly.
-  // Force HTTPS: the CDN returns 412 over plain HTTP (the Cookie is only
-  // sent over HTTPS), and an HTTPS fetch with the Cookie returns 200.
+  // Downgrade to HTTP: Loon can intercept plain-HTTP CDN requests and
+  // inject the Cookie without MITM. The CDN returns 412 when the Cookie
+  // is missing, so the Cookie (added by rex-quark-cdn-headers.js) is
+  // what matters, not the scheme.
   async function webDownload(fid) {
     if (!WEB_COOKIE) return null;
     try {
@@ -574,7 +583,7 @@
       var j = safeJson(r.body);
       var url = j && j.data && j.data[0] && j.data[0].download_url;
       if (!url) return null;
-      if (url.indexOf('http://') === 0) url = 'https://' + url.slice(7);
+      if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
       return url;
     } catch (e) { return null; }
   }
