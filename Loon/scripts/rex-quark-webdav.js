@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.4.3 (2026-12-10)
+// Version: 2.5.0 (2026-12-10)
+//   2.5.0 - Credentials move to the Loon plugin settings: new arguments
+//           "TV Token" (access_token|refresh_token) and "网页 Cookie".
+//           The Rex WebDAV password can now be anything; the plugin
+//           arguments take priority, the Rex password is only a fallback.
 //   2.4.3 - The packet captures prove option 3 (UA change) cannot work:
 //           the TV download URL is throttled by the URL itself (its
 //           signed parameters mark it as a TV download), not by the
@@ -793,13 +797,15 @@
   }
 
   // ---------- plugin arguments ----------
-  // The plugin exposes switches in Loon ([Argument]): "转码播放"
-  // (transcode) and "转码清晰度" (quality). Values arrive as
-  // $argument.transcode / $argument.quality ("true"/"false" or boolean
-  // for the switch; a resolution string for quality), or positionally
-  // as an array in the order they are declared. If $argument is
-  // unavailable, fall back to stored preferences (qv:transcode,
-  // qv:quality); defaults are transcode ON and quality "auto" (highest).
+  // The plugin exposes settings in Loon ([Argument]): "转码播放"
+  // (transcode), "转码清晰度" (quality), "TV Token" (tv_token) and
+  // "网页 Cookie" (web_cookie). Values arrive as $argument.transcode /
+  // $argument.quality / $argument.tv_token / $argument.web_cookie
+  // ("true"/"false" or boolean for the switch; a resolution string for
+  // quality; the raw token/Cookie strings), or positionally as an array
+  // in the order they are declared. If $argument is unavailable, fall
+  // back to stored preferences (qv:transcode, qv:quality); defaults are
+  // transcode ON and quality "auto" (highest).
   function getArg(name, index) {
     try {
       var a = (typeof $argument !== 'undefined') ? $argument : null;
@@ -879,9 +885,11 @@
     var path = url.replace(/^https?:\/\/[^\/]+/, '') || '/';
     var pathSegs = parsePath(path);
 
-    // The WebDAV password IS the TV token, as "<access_token>|<refresh_token>".
-    // Remember both tokens (and a device id) so later requests work even if
-    // the client stops sending Authorization.
+    // The WebDAV password can be anything. Credentials come from the
+    // Loon plugin settings first (arguments "TV Token" and "网页 Cookie");
+    // the Rex password is only a fallback. Remember tokens (and a device
+    // id) so later requests work even if the client stops sending
+    // Authorization.
     var authPw = null;
     var auth = headerValue($request.headers, 'authorization');
     if (auth) {
@@ -898,6 +906,26 @@
     TV_AT = storeRead(TV_AT_KEY);
     TV_RT = storeRead(TV_RT_KEY);
     WEB_COOKIE = storeRead(WEB_COOKIE_KEY) || '';
+    // Plugin arguments (Loon settings) take priority over the Rex
+    // password. tv_token: "<access_token>|<refresh_token>", web_cookie:
+    // the Quark web Cookie (for fast original-quality playback).
+    var argTv = getArg('tv_token', 2);
+    var argCookie = getArg('web_cookie', 3);
+    var argHasTv = false, argHasCookie = false;
+    if (argTv && typeof argTv === 'string') {
+      var tp = argTv.split('|');
+      var at0 = (tp[0] || '').trim();
+      var rt0 = (tp[1] || '').trim();
+      if (at0 && rt0) {
+        TV_AT = at0; TV_RT = rt0; argHasTv = true;
+        storeWrite(TV_AT_KEY, at0);
+        storeWrite(TV_RT_KEY, rt0);
+      }
+    }
+    if (argCookie && typeof argCookie === 'string' && argCookie.trim()) {
+      WEB_COOKIE = argCookie.trim(); argHasCookie = true;
+      storeWrite(WEB_COOKIE_KEY, WEB_COOKIE);
+    }
     // Device id priority:
     // 1. 3rd part of the password "<access>|<refresh>|<device_id>" (explicit
     //    override, e.g. after a fresh QR login with a new device).
@@ -910,12 +938,14 @@
     // looks like a Cookie — long and containing ';' — or the 4th part).
     // The web API download URL is fast (like the Quark App and OpenList);
     // without a Cookie, playback falls back to the TV API (~100KB/s).
+    // These password fallbacks are skipped for any credential already
+    // set by the plugin arguments.
     var pwDev = null;
     if (authPw && authPw.indexOf('|') >= 0) {
       var parts = authPw.split('|');
       var at = (parts[0] || '').trim();
       var rt = (parts[1] || '').trim();
-      if (at && rt && (at !== TV_AT || rt !== TV_RT)) {
+      if (!argHasTv && at && rt && (at !== TV_AT || rt !== TV_RT)) {
         TV_AT = at; TV_RT = rt;
         storeWrite(TV_AT_KEY, at);
         storeWrite(TV_RT_KEY, rt);
@@ -925,7 +955,7 @@
         if (!seg) continue;
         if (seg.indexOf(';') >= 0 || seg.length > 200) {
           // A web Cookie (long, "k=v; k=v; ...").
-          if (seg !== WEB_COOKIE) { WEB_COOKIE = seg; storeWrite(WEB_COOKIE_KEY, seg); }
+          if (!argHasCookie && seg !== WEB_COOKIE) { WEB_COOKIE = seg; storeWrite(WEB_COOKIE_KEY, seg); }
         } else if (/^[0-9a-fA-F]{32}$/.test(seg)) {
           // A device id override.
           pwDev = seg;
