@@ -1,5 +1,17 @@
 // rex-quark-webdav.js
-// Version: 2.11.10 (2026-12-10)
+// Version: 2.11.11 (2026-12-10)
+//   2.11.11 - Learned from OpenList: its Quark driver returns
+//           Link{Concurrency: 3, PartSize: 10MB} and its proxy
+//           forwards the player's Range as-is instead of capping
+//           it small. Our 2–4MB cap forced the player to
+//           re-request too often, which is why chunk joins were
+//           obvious and audio stuttered. Raise the proxy chunk
+//           to 10MB (OpenList's PartSize) so the player buffers
+//           much more per request. First chunk stays 1MB; URL
+//           cache stays. Note: OpenList streams (Go server) while
+//           Loon scripts must buffer a whole chunk in memory, so
+//           this is the closest Loon can get; if the VPN restarts
+//           with 10MB, drop it back.
 //   2.11.10 - Playback still has obvious seams between chunks
 //           and the audio stutters, even with the URL cache.
 //           2MB per request is too small for the player to
@@ -1063,15 +1075,18 @@
   // playback still failed, because the bytes Rex received were
   // garbled. The $done response body is that Uint8Array (the script
   // has binary-body-mode=true, so Loon sends it as binary).
-  // CHUNK SIZE: 4MB. Was 2MB (v2.11.8–v2.11.9). 2MB chunks make
-  // the joins between chunks noticeable — the player runs dry
-  // waiting for the next chunk and the audio stutters. 4MB gives
-  // twice the buffer per request so playback stays smooth, while
-  // still far below the 8MB that risked iOS killing Loon's
-  // Network Extension (~15MB limit) and restarting the VPN.
-  // (The old 16MB comment claiming "well under Loon's 10MB
-  // macOS body limit" was wrong arithmetic, 16 > 10.)
-  var PROXY_CHUNK_MAX = 4194304; // 4MB
+  // CHUNK SIZE: 10MB. Learned from OpenList: its Quark driver
+  // returns Link{Concurrency: 3, PartSize: 10MB} — it fetches in
+  // 10MB parts, and its proxy forwards the player's Range as-is
+  // instead of capping it small. Our 2–4MB cap forced the player
+  // to re-request too often, which is why the joins between
+  // chunks were obvious and the audio stuttered. 10MB per request
+  // gives the player much more buffer. Memory note: Loon's Tunnel
+  // is an iOS Network Extension (~15MB limit); 10MB in one
+  // request is close to the edge, but Trakt is now off and the
+  // URL cache is on, so there is more headroom than when 8MB
+  // caused restarts. If the VPN restarts again, drop this back.
+  var PROXY_CHUNK_MAX = 10485760; // 10MB
   // FIRST CHUNK: a plain GET (no Range, the player's first request)
   // returns only the first 1MB instead of a full 8MB chunk, so the
   // player gets its first bytes much sooner and starts playing
