@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.0.0 (2026-12-10)
+// Version: 2.0.1 (2026-12-10)
+//   2.0.1 - Fix HTTP 500 on every request: Loon's JavaScriptCore has no
+//           `URL` / URLSearchParams globals, so `new URL()` in tvRequest
+//           threw before any API call. Build the TV API URL by string
+//           concatenation + encodeURIComponent instead.
 //   2.0.0 - Switched from the Quark web API to the Quark TV API.
 //           The web API could not play in Rex through Loon: a request
 //           rewrite fails immediately in Loon, and a 302 makes Rex fetch
@@ -309,12 +313,15 @@
 
   async function tvRequest(method, pathname, params, isRetry) {
     var sig = tvSign(method, pathname);
-    var url = new URL(TV_API + pathname);
     var q = tvQuery(params);
     q.req_id = sig.reqID;
-    for (var k in q) url.searchParams.set(k, q[k]);
+    // Build the URL by string concatenation: Loon's JavaScriptCore has no
+    // `URL` / URLSearchParams globals, so `new URL()` throws (HTTP 500).
+    var parts = [];
+    for (var k in q) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(q[k]));
+    var url = TV_API + pathname + '?' + parts.join('&');
     var r = await httpReq('get', {
-      url: String(url),
+      url: url,
       headers: {
         'Accept': 'application/json, text/plain, */*',
         'User-Agent': TV_DEVICE.userAgent,
