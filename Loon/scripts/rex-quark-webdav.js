@@ -411,7 +411,18 @@
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
     // Rewrite (not 302): the cookie travels with the request, so the
     // download host sees an authenticated request.
-    var headers = { Cookie: CK };
+    // Keep Rex's original headers (User-Agent etc.) — Quark's CDN may
+    // reject requests without them. Only replace the auth bits: drop the
+    // WebDAV Authorization (it would leak the cookie as Basic auth) and
+    // the old Host (Loon sets the right one for the new URL), and add
+    // the Quark cookie plus a Referer the CDN expects.
+    var headers = {};
+    var rh = $request.headers || {};
+    for (var k in rh) headers[k] = rh[k];
+    delete headers['Host']; delete headers['host'];
+    delete headers['Authorization']; delete headers['authorization'];
+    headers['Cookie'] = CK;
+    headers['Referer'] = 'https://drive.quark.cn/';
     var range = headerValue($request.headers, 'range');
     if (range) headers.Range = range;
     $done({ url: dl, headers: headers });
