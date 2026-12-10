@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.11.0 (2026-12-10)
+// Version: 2.11.1 (2026-12-10)
+//   2.11.1 - Revert 2.11.0: the size-aware 302 is removed at the
+//           user's request. "302直链" is back to plain behaviour:
+//           any file goes 302 when the switch is ON (no 256MB
+//           cutoff, no automatic proxy fallback for large files).
 //   2.11.0 - "302直链" is now size-aware: small files (<= 256MB)
 //           still go 302 (fast, cool), but large files fall through
 //           to the proxy. Reason: 302 plays fast for small videos
@@ -1063,25 +1067,15 @@
     // CDN; without it the CDN 412s. If the player does not share
     // cookies, the 302 still 412s — turn the switch off to go back
     // to the proxy.
-    // Size-aware: 302 is fast for small files but throttles to
-    // ~100KB/s for large ones (the throttle kicks in after a
-    // certain amount of data, so small files finish before it
-    // bites). Large files (> 256MB) fall through to the proxy,
-    // which fetches bounded 16MB ranges and stays fast at any size.
     if (direct302Enabled()) {
-      var size302 = res.item.s ? Number(res.item.s) : 0;
-      var LARGE_302_LIMIT = 256 * 1024 * 1024; // 256MB
-      if (!size302 || size302 <= LARGE_302_LIMIT) {
-        var dl302 = await webDownload(res.fid);
-        if (!dl302) dl302 = await tvDownload(res.fid);
-        if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
-        var h302 = { 'Location': dl302 };
-        var ck = cookieHeaders();
-        if (ck.length) h302['Set-Cookie'] = ck;
-        respond(302, h302, '');
-        return;
-      }
-      // Large file: fall through to the proxy below.
+      var dl302 = await webDownload(res.fid);
+      if (!dl302) dl302 = await tvDownload(res.fid);
+      if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
+      var h302 = { 'Location': dl302 };
+      var ck = cookieHeaders();
+      if (ck.length) h302['Set-Cookie'] = ck;
+      respond(302, h302, '');
+      return;
     }
     // Proxy (default for original quality). The web API download URL
     // is FAST and original (same as the Quark App and OpenList);
