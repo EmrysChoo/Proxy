@@ -1,12 +1,13 @@
 // rex-quark-webdav.js
-// Version: 1.2.0 (2026-12-10)
-//   1.2.0 - GET/HEAD returns a 302 redirect to Quark's signed download
-//           URL (Rex follows it straight to Quark CDN). Replaces the
-//           request-rewrite approach, which failed immediately in Rex
-//           for both small and large files. Same 302 approach the
-//           earlier quarkDav Worker used (playback worked there).
-//   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer
-//           (playback fix: Quark CDN rejected header-less rewrites).
+// Version: 1.3.0 (2026-12-10)
+//   1.3.0 - Playback headers copied from OpenList's quark driver:
+//           Quark desktop client User-Agent + Referer pan.quark.cn +
+//           cookie on every Quark API call and on the media request.
+//           Reverted GET/HEAD from 302 back to a request rewrite: a 302
+//           makes Rex fetch the CDN URL without the cookie, and Quark's
+//           CDN requires it. (v1.2.0's 302 loaded 3s then failed.)
+//   1.2.0 - GET/HEAD returned a 302 redirect to Quark's signed URL.
+//   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer.
 //   1.0.0 - First version (web API; large files fall back to video-play).
 // Loon http-request script: Quark drive as a read-only WebDAV server for Rex.
 // Rex adds a WebDAV source at http://quark.example.com (any username,
@@ -33,6 +34,13 @@
   var WALK_DEADLINE_MS = 40000;               // stop starting new folder fetches after this
   var WALK_CONCURRENCY = 10;
   var HTTP_TIMEOUT_MS = 8000;
+
+  // Quark client identity, copied from OpenList's quark driver
+  // (drivers/quark_uc/meta.go + util.go). Quark's download CDN requires
+  // the Quark desktop client UA and Referer pan.quark.cn; a generic
+  // browser UA, Referer drive.quark.cn, or Rex's own UA is rejected.
+  var QUARK_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
+  var QUARK_REFERER = 'https://pan.quark.cn';
 
   // Current cookie for this run (set in handle(), refreshed from Set-Cookie).
   var CK = null;
@@ -64,6 +72,19 @@
       if (String(k).toLowerCase() === lower) return headers[k];
     }
     return null;
+  }
+
+  // Headers OpenList sends on every Quark API call (and on the media
+  // request): the cookie, the Quark desktop client UA, and Referer
+  // pan.quark.cn. The download CDN checks these.
+  function quarkHeaders() {
+    return {
+      cookie: CK,
+      'content-type': 'application/json',
+      'Accept': 'application/json, text/plain, */*',
+      'Referer': QUARK_REFERER,
+      'User-Agent': QUARK_UA
+    };
   }
 
   // ---------- base64 decode (pure JS; Loon has no atob) ----------
@@ -163,7 +184,7 @@
     while (true) {
       var r = await httpReq('get', {
         url: listUrl(fid, page),
-        headers: { cookie: CK, 'content-type': 'application/json' },
+        headers: quarkHeaders(),
         timeout: HTTP_TIMEOUT_MS
       });
       if (r.status === 401) throw authError();
@@ -198,7 +219,7 @@
   async function quarkDownload(fid) {
     var r = await httpReq('post', {
       url: 'https://drive.quark.cn/1/clouddrive/file/download?fr=pc&pr=ucpro',
-      headers: { cookie: CK, 'content-type': 'application/json' },
+      headers: quarkHeaders(),
       body: JSON.stringify({ fids: [String(fid)] }),
       timeout: HTTP_TIMEOUT_MS
     });
@@ -222,7 +243,7 @@
   async function quarkVideoPlay(fid) {
     var r = await httpReq('get', {
       url: 'https://drive.quark.cn/1/clouddrive/file/play?fid=' + encodeURIComponent(String(fid)) + '&resolution=raw&pr=ucpro&fr=pc',
-      headers: { cookie: CK, 'content-type': 'application/json' },
+      headers: quarkHeaders(),
       timeout: HTTP_TIMEOUT_MS
     });
     if (r.status === 401) throw authError();
@@ -418,13 +439,26 @@
       }
     }
     if (!dl) { fail(502, 'Could not get a download link from Quark'); return; }
-    // 302 redirect (not a request rewrite): Rex follows it and connects
-    // straight to Quark's CDN. The download URL is a signed URL, so it
-    // does not need the cookie. This avoids Loon's rewrite engine and
-    // routing for the media request entirely — the same approach the
-    // earlier quarkDav Worker used (302 to Quark CDN) and playback
-    // worked there.
-    respond(302, { 'Location': dl }, '');
+    // Rewrite (not 302): the cookie travels with the request, so the
+    // download host sees an authenticated request. A 302 does NOT work
+    // here — Rex follows it without the cookie, and Quark's CDN requires
+    // it. Send exactly the headers OpenList sends for a download link:
+    // the cookie, Referer pan.quark.cn, and the Quark desktop client
+    // User-Agent. Keep Rex's Range so seeking works; drop the WebDAV
+    // Authorization (it would leak the cookie as Basic auth) and the
+    // old Host (Loon sets the right one for the new URL).
+    var headers = {};
+    var rh = $request.headers || {};
+    for (var k in rh) headers[k] = rh[k];
+    delete headers['Host']; delete headers['host'];
+    delete headers['Authorization']; delete headers['authorization'];
+    delete headers['User-Agent']; delete headers['user-agent']; delete headers['User-agent'];
+    headers['Cookie'] = CK;
+    headers['Referer'] = QUARK_REFERER;
+    headers['User-Agent'] = QUARK_UA;
+    var range = headerValue($request.headers, 'range');
+    if (range) headers.Range = range;
+    $done({ url: dl, headers: headers });
   }
 
   // ---------- main ----------
