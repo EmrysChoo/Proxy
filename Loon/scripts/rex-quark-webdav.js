@@ -1,5 +1,18 @@
 // rex-quark-webdav.js
-// Version: 2.9.0 (2026-12-10)
+// Version: 2.10.0 (2026-12-10)
+//   2.10.0 - WebDAV host moved from quark.example.com to
+//           rex-dav.quark.cn (a subdomain of quark.cn that does not
+//           exist in public DNS; Loon maps it to 127.0.0.1). This
+//           lets the 302 response set a Cookie for .quark.cn: a
+//           Set-Cookie from quark.example.com could only set a
+//           cookie for example.com, never for quark.cn, so the
+//           player never sent the Cookie to the CDN and the 302
+//           always 412'd. With rex-dav.quark.cn, the "302直链"
+//           302 now carries Set-Cookie headers (one per stored
+//           cookie, Domain=.quark.cn) so the player stores the
+//           Cookie and sends it to dl-*.drive.quark.cn. If the
+//           player does not share cookies, the 302 still 412s and
+//           the proxy (default) remains the fallback.
 //   2.9.0 - Chunk size 8MB -> 16MB (more buffering per request,
 //           fewer requests, cooler). New "302直链" switch (argument
 //           "direct302", default OFF): when transcoding is OFF and
@@ -31,7 +44,7 @@
 //           followed the 302 to the CDN and its Range requests went
 //           straight there (Rex UA, no Cookie, 412) — the proxy never
 //           saw them (21:28 capture). Now, with transcoding OFF, every
-//           request is answered here and quark.example.com stays the
+//           request is answered here and rex-dav.quark.cn stays the
 //           media URL: HEAD returns the file headers, a Range request
 //           returns that range as a 206, and a plain GET returns the
 //           first chunk as a 206 (the player then asks for the next
@@ -110,7 +123,7 @@
 //           the URL Rex actually mounted (previously hrefs dropped the
 //           prefix, which could confuse Rex when mounting a subfolder).
 //   2.2.2 - Support a /dav base path: Rex can mount either
-//           http://quark.example.com or http://quark.example.com/dav.
+//           http://rex-dav.quark.cn or http://rex-dav.quark.cn/dav.
 //           A leading "/dav" segment is stripped, so both map to the
 //           Quark root. Change DAV_PREFIX to use a different base path.
 //   2.2.1 - Anti-rate-limit for scraping (刮削防封控): the walk now
@@ -174,7 +187,7 @@
 //   1.1.0 - GET rewrite keeps Rex's original headers and adds Referer.
 //   1.0.0 - First version (web API; large files fall back to video-play).
 // Loon http-request script: Quark drive as a read-only WebDAV server for Rex.
-// Rex adds a WebDAV source at http://quark.example.com (any username,
+// Rex adds a WebDAV source at http://rex-dav.quark.cn (any username,
 // password = TV token "<access_token>|<refresh_token>"). Loon intercepts
 // those requests and this script answers them by calling Quark's TV API
 // (open-api-drive.quark.cn), the same API quarkDav used.
@@ -694,8 +707,8 @@
   }
 
   // ---------- path resolution ----------
-  // Optional base path: Rex can mount either http://quark.example.com
-  // or http://quark.example.com/dav (and any subfolder under either,
+  // Optional base path: Rex can mount either http://rex-dav.quark.cn
+  // or http://rex-dav.quark.cn/dav (and any subfolder under either,
   // e.g. /dav/子文件夹). A leading "/dav" segment is skipped when
   // resolving the Quark path, but it is kept in the segments so the
   // PROPFIND hrefs match the URL Rex actually mounted. Change
@@ -912,6 +925,24 @@
     return 'auto'; // default: highest available
   }
 
+  // Build Set-Cookie headers for the stored web Cookie, one per
+  // cookie, all scoped to .quark.cn so the player sends them to the
+  // CDN (dl-*.drive.quark.cn). WEB_COOKIE is a Cookie-header value
+  // ("k1=v1; k2=v2; ..."); split it into individual cookies. Used
+  // by the "302直链" 302 response. Returns an array of Set-Cookie
+  // strings (Loon sends one header line per array element).
+  function cookieHeaders() {
+    if (!WEB_COOKIE) return [];
+    var parts = String(WEB_COOKIE).split(';');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = (parts[i] || '').trim();
+      if (!p) continue;
+      out.push(p + '; Domain=.quark.cn; Path=/');
+    }
+    return out;
+  }
+
   // ---------- Range proxy (original-quality playback) ----------
   // OpenList works because it PROXIES the video: its server fetches
   // each Range from the CDN with the Cookie and streams the bytes to
@@ -919,7 +950,7 @@
   // to AVPlayer, whose Range requests then go straight to the CDN
   // (Rex UA, no Cookie) and 412 — the proxy never sees them. So for
   // original quality (transcoding OFF) the DEFAULT is to never 302:
-  // quark.example.com stays the media URL and every request is
+  // rex-dav.quark.cn stays the media URL and every request is
   // answered here — HEAD returns the file headers, a Range request
   // returns that range as a 206, and a plain GET returns the first
   // chunk as a 206 (the player then asks for the following ranges
@@ -1017,15 +1048,21 @@
     // "302直链" ON: return a 302 to the download URL and let the
     // player fetch it directly from the CDN (no proxy, no chunking,
     // cooler, unlimited buffering). Web URL first (fast), TV URL if
-    // the web URL is unavailable. Note the web URL needs a Cookie:
-    // if the CDN header script does not inject it into the
-    // player's request, the CDN 412s — turn the switch off to go
-    // back to the proxy. "302直链" OFF (default): proxy (see below).
+    // the web URL is unavailable. The 302 carries Set-Cookie
+    // headers for .quark.cn (the WebDAV host rex-dav.quark.cn is a
+    // subdomain of quark.cn, so it may set cookies for the parent
+    // domain) so the player stores the Cookie and sends it to the
+    // CDN; without it the CDN 412s. If the player does not share
+    // cookies, the 302 still 412s — turn the switch off to go back
+    // to the proxy.
     if (direct302Enabled()) {
       var dl302 = await webDownload(res.fid);
       if (!dl302) dl302 = await tvDownload(res.fid);
       if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
-      respond(302, { 'Location': dl302 }, '');
+      var h302 = { 'Location': dl302 };
+      var ck = cookieHeaders();
+      if (ck.length) h302['Set-Cookie'] = ck;
+      respond(302, h302, '');
       return;
     }
     // Proxy (default for original quality). The web API download URL
