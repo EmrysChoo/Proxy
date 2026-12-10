@@ -1,5 +1,11 @@
 // rex-quark-webdav.js
-// Version: 2.2.3 (2026-12-10)
+// Version: 2.2.4 (2026-12-10)
+//   2.2.4 - Transcoding quality: the streaming API returns one URL per
+//           resolution (low/normal/high/super/2k/4k). The script now
+//           picks the highest available quality (4k > 2k > super > high
+//           > normal > low) that is actually playable, instead of the
+//           first entry. If a specific quality is wanted, it can be
+//           pinned by changing the preference here.
 //   2.2.3 - /dav subfolders work correctly: /dav/子文件夹 mounts that
 //           folder. The "/dav" prefix is now skipped during path
 //           resolution but kept in PROPFIND hrefs, so the hrefs match
@@ -482,20 +488,31 @@
   }
 
   // TV streaming URL (transcoded, FAST). The TV API 'streaming' method
-  // returns a video_info list; take the first URL that is present.
-  // Unlike the TV 'download' URL (~100KB/s) and the web API download URL
-  // (needs a Cookie header Rex does not reliably send on a 302 -> 412),
-  // the streaming URL is a signed public URL on a streaming-optimized CDN
-  // that works as a plain 302 and plays smoothly. It is transcoded, not
-  // the original file, but it is the only fast and reliable playback path.
+  // returns a video_info list with one entry per resolution
+  // (low/normal/high/super/2k/4k). Pick the highest quality that is
+  // actually available (accessable and has a URL), so playback is as
+  // clear as possible. Falls back to the first entry with a URL.
+  var STREAM_QUALITY = { '4k': 6, '2k': 5, 'super': 4, 'high': 3, 'normal': 2, 'low': 1 };
   async function tvStreaming(fid) {
     var j = await tvRequest('GET', '/file', {
       method: 'streaming', group_by: 'source', fid: String(fid),
       resolution: 'low,normal,high,super,2k,4k', support: 'dolby_vision'
     });
     var infos = (j && j.data && j.data.video_info) || [];
+    var best = null, bestRank = -1, bestSize = -1;
     for (var i = 0; i < infos.length; i++) {
-      if (infos[i] && infos[i].url) return infos[i].url;
+      var v = infos[i];
+      if (!v || !v.url) continue;
+      if (v.accessable === 0) continue; // not playable
+      var rank = STREAM_QUALITY[String(v.resolution || '').toLowerCase()] || 0;
+      var size = (typeof v.size === 'number') ? v.size : -1;
+      if (rank > bestRank || (rank === bestRank && size > bestSize)) {
+        best = v.url; bestRank = rank; bestSize = size;
+      }
+    }
+    if (best) return best;
+    for (var k = 0; k < infos.length; k++) {
+      if (infos[k] && infos[k].url) return infos[k].url;
     }
     return null;
   }
