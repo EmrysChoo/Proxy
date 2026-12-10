@@ -1,5 +1,13 @@
 // rex-quark-webdav.js
-// Version: 2.10.0 (2026-12-10)
+// Version: 2.11.0 (2026-12-10)
+//   2.11.0 - "302直链" is now size-aware: small files (<= 256MB)
+//           still go 302 (fast, cool), but large files fall through
+//           to the proxy. Reason: 302 plays fast for small videos
+//           but throttles to ~100KB/s for large ones — the throttle
+//           kicks in after a certain amount of data, so small files
+//           finish before it bites, while large files stall. The
+//           proxy fetches bounded 16MB ranges and stays fast for
+//           any size, so large files use it even when 302 is ON.
 //   2.10.0 - WebDAV host moved from quark.example.com to
 //           rex-dav.quark.cn (a subdomain of quark.cn that does not
 //           exist in public DNS; Loon maps it to 127.0.0.1). This
@@ -1055,15 +1063,25 @@
     // CDN; without it the CDN 412s. If the player does not share
     // cookies, the 302 still 412s — turn the switch off to go back
     // to the proxy.
+    // Size-aware: 302 is fast for small files but throttles to
+    // ~100KB/s for large ones (the throttle kicks in after a
+    // certain amount of data, so small files finish before it
+    // bites). Large files (> 256MB) fall through to the proxy,
+    // which fetches bounded 16MB ranges and stays fast at any size.
     if (direct302Enabled()) {
-      var dl302 = await webDownload(res.fid);
-      if (!dl302) dl302 = await tvDownload(res.fid);
-      if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
-      var h302 = { 'Location': dl302 };
-      var ck = cookieHeaders();
-      if (ck.length) h302['Set-Cookie'] = ck;
-      respond(302, h302, '');
-      return;
+      var size302 = res.item.s ? Number(res.item.s) : 0;
+      var LARGE_302_LIMIT = 256 * 1024 * 1024; // 256MB
+      if (!size302 || size302 <= LARGE_302_LIMIT) {
+        var dl302 = await webDownload(res.fid);
+        if (!dl302) dl302 = await tvDownload(res.fid);
+        if (!dl302) { fail(502, 'Could not get a download link from Quark'); return; }
+        var h302 = { 'Location': dl302 };
+        var ck = cookieHeaders();
+        if (ck.length) h302['Set-Cookie'] = ck;
+        respond(302, h302, '');
+        return;
+      }
+      // Large file: fall through to the proxy below.
     }
     // Proxy (default for original quality). The web API download URL
     // is FAST and original (same as the Quark App and OpenList);
