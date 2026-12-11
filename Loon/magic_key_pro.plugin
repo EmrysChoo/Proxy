@@ -1,0 +1,65 @@
+#!name = 神秘钥匙 Pro
+#!desc = TMDB：解锁搜索限制；T66Y：移动版跳转；Forward：解锁搜索限制（带开关与自定义地址）
+#!author = Evan
+#!version = 2.2
+#!updated = 2026-12-11
+
+[Argument]
+adult_unlock = switch,true,type=boolean,tag=解锁成人内容,desc=开：TMDB 搜索/详情显示成人内容。关：恢复默认，不显示成人内容
+t66y_mobile = switch,true,type=boolean,tag=T66Y 跳转移动版,desc=开：T66Y 帖子跳移动版。关：不跳转
+tmdb_host = input,"api.themoviedb.org",type=string,tag=TMDB 地址,desc=TMDB API 地址。默认 api.themoviedb.org；如果你在播放器里填了自己的 TMDB 代理，就填同一个地址（只填域名，不用加 https://）
+forward_host = input,"forwardinfo.vvebo.vip",type=string,tag=Forward 地址,desc=Forward 搜索地址。默认 forwardinfo.vvebo.vip；有自己的就填自己的
+drivemby_host = input,"drivemby.inch.red",type=string,tag=DriveMBY 地址,desc=DriveMBY 地址。默认 drivemby.inch.red；有自己的就填自己的
+
+# 说明：
+# - “解锁成人内容”开关控制是否显示成人内容。开：TMDB 返回的成人内容会显示；关：恢复默认，不显示。
+#   （开关控制的是返回结果的过滤；请求里强制 include_adult=true 的改写一直开着，不影响显示。）
+# - TMDB/Forward/DriveMBY 地址都可以改成自己的。改了之后，规则会对你的地址生效；
+#   但播放器里也要填同一个地址，两边要对得上。只填域名，不用加 https://。
+# - 详情页（similar/recommendations）规则已修复：原版会丢电影/剧集 ID，v2 已补回。
+
+[Rewrite]
+# TMDB 搜索 修复 include_adult=1|false → true（合并原两条）
+^https:\/\/${tmdb_host}\/3\/search\/(movie|person|tv|multi|keyword\/connection)\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${tmdb_host}/3/search/$1?$2include_adult=true$4
+
+# TMDB 详情页 修复 include_adult=1|false → true（合并原两条；已修复丢 ID 的 bug）
+^https:\/\/${tmdb_host}\/3\/(movie|tv)\/(\d+)\/(similar|recommendations)\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${tmdb_host}/3/$1/$2/$3?$4include_adult=true$6
+
+# TMDB 搜索解锁（无 include_adult 时追加）
+^https:\/\/${tmdb_host}\/3\/search\/(movie|person|tv|multi|keyword\/connection)\?(?!.*include_adult=)(.*)$ 302 https://${tmdb_host}/3/search/$1?$2&include_adult=true
+
+# TMDB 详情页解锁（无 include_adult 时追加；已修复丢 ID 的 bug）
+^https:\/\/${tmdb_host}\/3\/(movie|tv)\/(\d+)\/(similar|recommendations)\?(?!.*include_adult=)(.*)$ 302 https://${tmdb_host}/3/$1/$2/$3?$4&include_adult=true
+
+# TMDB 人物作品 修复 include_adult=1|false → true
+^https:\/\/${tmdb_host}\/3\/person\/(\d+)\/(movie_credits|tv_credits|combined_credits)\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${tmdb_host}/3/person/$1/$2?$3include_adult=true$5
+
+# TMDB 人物详情 修复 include_adult=1|false → true
+^https:\/\/${tmdb_host}\/3\/person\/(\d+)\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${tmdb_host}/3/person/$1?$2include_adult=true$4
+
+# TMDB 人物作品解锁（无 include_adult 时追加）
+^https:\/\/${tmdb_host}\/3\/person\/(\d+)\/(movie_credits|tv_credits|combined_credits)\?(?!.*include_adult=)(.*)$ 302 https://${tmdb_host}/3/person/$1/$2?$3&include_adult=true
+
+# TMDB 人物详情解锁（无 include_adult 时追加）
+^https:\/\/${tmdb_host}\/3\/person\/(\d+)\?(?!.*include_adult=)(.*)$ 302 https://${tmdb_host}/3/person/$1?$2&include_adult=true
+
+# T66Y 移动版跳转（新语法，可用开关控制）
+request if ${t66y_mobile} == true && ${url} ~= /^https?:\/\/www\.t66y\.com\/\/htm_data\/(\d+)\/(\d+)\/(\d+\.html)$/ as t then redirect(302, "https://www.t66y.com//htm_mob/${t.1}/${t.2}/${t.3}")
+
+# Forward 解锁搜索限制（include_adult=1|false → true，原只处理 false）
+^https?:\/\/${forward_host}\/search\/multi\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${forward_host}/search/multi?$1include_adult=true$3
+
+# DriveMBY 解锁搜索限制（无 include_adult 时追加）
+^https:\/\/${drivemby_host}\/api\/library\/search-tmdb\?(?!.*include_adult=)(.*)$ 302 https://${drivemby_host}/api/library/search-tmdb?$1&include_adult=true
+
+# DriveMBY 解锁搜索限制（include_adult=1|false → true，原只处理 false）
+^https:\/\/${drivemby_host}\/api\/library\/search-tmdb\?(.*&)?include_adult=(1|false)(&.*)?$ 302 https://${drivemby_host}/api/library/search-tmdb?$1include_adult=true$3
+
+
+[Script]
+# 新语法：用“解锁成人内容”开关控制是否启用。按路径匹配，自定义 TMDB 地址也能用。
+response if ${url} ~= /\/3\/(search|person|movie|tv)/ then script("https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/tmdb_adult_filter.js") with enable=${adult_unlock}, requires_body=true, tag="TMDB Adult Filter"
+response if ${url} ~= /\/api\/library\/search-tmdb/ then script("https://raw.githubusercontent.com/EmrysChoo/Proxy/main/Loon/scripts/tmdb_adult_filter.js") with enable=${adult_unlock}, requires_body=true, tag="DriveMBY Adult Filter"
+
+[MITM]
+hostname = api.themoviedb.org, ${tmdb_host}, forwardinfo.vvebo.vip, ${forward_host}, www.t66y.com, drivemby.inch.red, ${drivemby_host}
