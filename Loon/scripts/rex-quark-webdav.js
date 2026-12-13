@@ -1,5 +1,9 @@
 // rex-quark-webdav.js
-// Version: 2.11.11 (2026-12-10)
+// Version: 2.11.12 (2026-12-13)
+//   2.11.12 - Plugin header fix only (no JS logic change): the
+//           .plugin declared #!system=iOS, so Loon on iPad
+//           (iPadOS) rejected it as an unsupported OS. Changed
+//           to #!system=iOS,iPadOS so it installs on iPad too.
 //   2.11.11 - Learned from OpenList: its Quark driver returns
 //           Link{Concurrency: 3, PartSize: 10MB} and its proxy
 //           forwards the player's Range as-is instead of capping
