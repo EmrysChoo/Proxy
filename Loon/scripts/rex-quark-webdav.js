@@ -1,5 +1,8 @@
 // rex-quark-webdav.js
-// Version: 2.11.12 (2026-12-13)
+// Version: 2.11.13 (2026-12-13)
+//   2.11.13 - Plugin header only: widen #!system to
+//           iOS,iPadOS,macOS,tvOS so it installs on Mac and
+//           Apple TV too, not just iPhone/iPad.
 //   2.11.12 - Plugin header fix only (no JS logic change): the
 //           .plugin declared #!system=iOS, so Loon on iPad
 //           (iPadOS) rejected it as an unsupported OS. Changed
