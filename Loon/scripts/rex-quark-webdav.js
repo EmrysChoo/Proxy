@@ -1,5 +1,16 @@
 // rex-quark-webdav.js
-// Version: 2.11.14 (2026-12-13)
+// Version: 2.11.15 (2026-12-13)
+//   2.11.15 - Concurrent sub-fetch for original-quality proxy
+//           (TVBox-style). Captures showed file/download and the
+//           first 1MB chunk succeeding, but the 10MB fetch for
+//           the player's Range: bytes=0- never returning:
+//           Quark throttles one sustained CDN connection after
+//           a short burst, so a single large fetch drags past
+//           the timeout and playback never starts. Now a large
+//           range is split into 1MB sub-ranges fetched
+//           concurrently (4 per wave) and assembled into one
+//           206 body; chunk cap 10MB -> 8MB for assembly memory
+//           headroom. First chunk stays a single 1MB fetch.
 //   2.11.14 - Track Quark web Cookie __puus rotation. Quark
 //           rotates the __puus value in Set-Cookie responses and
 //           the old value stops working for file/download, so a
@@ -1165,7 +1176,7 @@
   // request is close to the edge, but Trakt is now off and the
   // URL cache is on, so there is more headroom than when 8MB
   // caused restarts. If the VPN restarts again, drop this back.
-  var PROXY_CHUNK_MAX = 10485760; // 10MB
+  var PROXY_CHUNK_MAX = 8388608; // 8MB (concurrent sub-fetch; headroom for assembly buffer)
   // FIRST CHUNK: a plain GET (no Range, the player's first request)
   // returns only the first 1MB instead of a full 8MB chunk, so the
   // player gets its first bytes much sooner and starts playing
@@ -1193,27 +1204,77 @@
   // Fetch bytes start-end (inclusive) from dl and return them as a
   // 206. Returns true if a response was sent, false if the CDN did
   // not return 206 (caller falls back to the TV URL).
+  //
+  // CONCURRENT SUB-FETCH (TVBox-style): Quark throttles a single
+  // sustained CDN connection after a short burst, so one 8-10MB
+  // fetch can drag past the timeout and playback never starts
+  // (verified 2026-12-13: 1MB fetches returned instantly, the
+  // 10MB fetch for Range: bytes=0- never came back). TVBox beats
+  // this with many parallel connections. Here a large range is
+  // split into 1MB sub-ranges (inside the fast burst) fetched
+  // concurrently in waves, then assembled into one 206 body.
+  // Waves bound peak memory: result buffer plus one wave of
+  // sub-bodies, instead of every sub-body at once.
+  var SUB_FETCH_MAX = 1048576; // 1MB per connection (fast burst)
+  var SUB_FETCH_CONCURRENCY = 4; // parallel sub-fetches per wave
   async function proxyBytes(dl, start, end, item) {
     var fileSize = item && item.s ? Number(item.s) : 0;
     if (!fileSize || fileSize <= 0) return false;
     if (start < 0 || end < start || start >= fileSize) return false;
     if (end >= fileSize) end = fileSize - 1;
-    var headers = { 'Range': 'bytes=' + start + '-' + end, 'User-Agent': WEB_UA, 'Referer': WEB_REFERER };
-    if (WEB_COOKIE) headers['Cookie'] = WEB_COOKIE;
-    var resp;
-    try {
-      resp = await httpReq('get', { url: dl, headers: headers, timeout: 30000, 'binary-mode': true });
-    } catch (e) { return false; }
-    if (!resp || resp.status !== 206) return false;
+    var total = end - start + 1;
+    function fetchPart(s, e) {
+      var headers = { 'Range': 'bytes=' + s + '-' + e, 'User-Agent': WEB_UA, 'Referer': WEB_REFERER };
+      if (WEB_COOKIE) headers['Cookie'] = WEB_COOKIE;
+      return httpReq('get', { url: dl, headers: headers, timeout: 30000, 'binary-mode': true });
+    }
+    // Small range (first chunk, probes): single fetch, as before.
+    if (total <= SUB_FETCH_MAX) {
+      var resp;
+      try { resp = await fetchPart(start, end); } catch (e) { return false; }
+      if (!resp || resp.status !== 206) return false;
+      var out1 = {
+        'Content-Type': guessType(item.n),
+        'Accept-Ranges': 'bytes',
+        'Content-Length': headerValue(resp.headers, 'content-length') || String(total),
+        'Content-Range': headerValue(resp.headers, 'content-range') || ('bytes ' + start + '-' + end + '/' + fileSize)
+      };
+      var etag1 = headerValue(resp.headers, 'etag');
+      if (etag1) out1['ETag'] = etag1;
+      respond(206, out1, resp.body);
+      return true;
+    }
+    // Large range: concurrent 1MB sub-fetches assembled in order.
+    var result = new Uint8Array(total);
+    var parts = [];
+    for (var s = start; s <= end; s += SUB_FETCH_MAX) {
+      parts.push({ s: s, e: Math.min(s + SUB_FETCH_MAX - 1, end) });
+    }
+    var etag = null;
+    for (var w = 0; w < parts.length; w += SUB_FETCH_CONCURRENCY) {
+      var wave = parts.slice(w, w + SUB_FETCH_CONCURRENCY);
+      try {
+        await Promise.all(wave.map(function (p) {
+          return fetchPart(p.s, p.e).then(function (resp) {
+            if (!resp || resp.status !== 206) throw new Error('sub-fetch status');
+            var body = resp.body;
+            if (body && !(body instanceof Uint8Array) && body.buffer) body = new Uint8Array(body.buffer);
+            if (!body || body.length !== (p.e - p.s + 1)) throw new Error('sub-fetch length');
+            result.set(body, p.s - start);
+            var et = headerValue(resp.headers, 'etag');
+            if (et) etag = et;
+          });
+        }));
+      } catch (e) { return false; }
+    }
     var out = {
       'Content-Type': guessType(item.n),
       'Accept-Ranges': 'bytes',
-      'Content-Length': headerValue(resp.headers, 'content-length') || String(end - start + 1),
-      'Content-Range': headerValue(resp.headers, 'content-range') || ('bytes ' + start + '-' + end + '/' + fileSize)
+      'Content-Length': String(total),
+      'Content-Range': 'bytes ' + start + '-' + end + '/' + fileSize
     };
-    var etag = headerValue(resp.headers, 'etag');
     if (etag) out['ETag'] = etag;
-    respond(206, out, resp.body);
+    respond(206, out, result);
     return true;
   }
   async function proxyRange(dl, rangeRaw, item) {
