@@ -1,5 +1,18 @@
 // rex-quark-webdav.js
-// Version: 2.11.13 (2026-12-13)
+// Version: 2.11.14 (2026-12-13)
+//   2.11.14 - Track Quark web Cookie __puus rotation. Quark
+//           rotates the __puus value in Set-Cookie responses and
+//           the old value stops working for file/download, so a
+//           static pasted Cookie went stale overnight: original
+//           quality fell back to the throttled TV URL (~100KB/s)
+//           and looked unplayable, while OpenList (which writes
+//           the rotated value back) kept working. Now the
+//           effective Cookie lives in $persistentStore, seeded
+//           from the plugin argument only when the argument
+//           changes, and __puus rotations from file/download
+//           responses are merged into it; a failed first attempt
+//           that rotates __puus retries once with the fresh
+//           value, so playback self-heals without re-pasting.
 //   2.11.13 - Plugin header only: widen #!system to
 //           iOS,iPadOS,macOS,tvOS so it installs on Mac and
 //           Apple TV too, not just iPhone/iPad.
@@ -306,6 +319,7 @@
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
   var WEB_COOKIE_KEY = 'qv:web:cookie';       // Quark web Cookie (for fast playback)
+  var WEB_COOKIE_SEED_KEY = 'qv:web:cookie:seed'; // fingerprint of the argument Cookie last seeded from
   var NOTIFY_KEY = 'qv:notify401:';
   var NOTIFY_THROTTLE_MS = 60 * 60 * 1000;   // notify about an expired token at most once an hour
   var MAX_ENTRIES = 10000;                    // cap for Depth: infinity responses
@@ -546,6 +560,54 @@
   function storeWrite(key, v) {
     try { $persistentStore.write(v, key); } catch (e) {}
   }
+
+  // ---------- web Cookie __puus rotation ----------
+  // Quark rotates the __puus value inside the web Cookie: API
+  // responses carry a fresh __puus in Set-Cookie and the old value
+  // stops working for file/download. OpenList tracks this by
+  // writing the new value back; a static pasted Cookie goes stale
+  // at the first rotation, original quality then falls back to the
+  // throttled TV URL and looks unplayable (worked yesterday, broken
+  // today, Cookie "unchanged"). So keep an effective Cookie in
+  // $persistentStore: seed it from the plugin argument only when
+  // the argument changes (user pasted a fresh one), and merge
+  // __puus rotations from API responses into it.
+  function cookieFingerprint(s) {
+    var h = 5381;
+    s = String(s || '');
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return String(h) + ':' + s.length;
+  }
+  // Merge a rotated __puus from response Set-Cookie headers into
+  // WEB_COOKIE and persist it. Returns true if the value changed.
+  function capturePuusRotation(headers) {
+    try {
+      var sc = headerValue(headers, 'set-cookie');
+      if (!sc) return false;
+      var list = Array.isArray(sc) ? sc : [sc];
+      var fresh = null;
+      for (var i = 0; i < list.length; i++) {
+        var m = /(?:^|[,;]\s*)__puus=([^;,]+)/.exec(String(list[i]));
+        if (m && m[1]) fresh = m[1].trim();
+      }
+      if (!fresh) return false;
+      var parts = String(WEB_COOKIE || '').split(';');
+      var found = false, changed = false;
+      for (var j = 0; j < parts.length; j++) {
+        var seg = parts[j].trim();
+        if (seg.indexOf('__puus=') === 0) {
+          found = true;
+          if (seg.slice(7) !== fresh) { parts[j] = '__puus=' + fresh; changed = true; }
+        }
+      }
+      if (!found) { parts.push('__puus=' + fresh); changed = true; }
+      if (changed) {
+        WEB_COOKIE = parts.map(function (p) { return p.trim(); }).filter(Boolean).join('; ');
+        storeWrite(WEB_COOKIE_KEY, WEB_COOKIE);
+      }
+      return changed;
+    } catch (e) { return false; }
+  }
   function notifyOnce401() {
     try {
       var last = parseInt(storeRead(NOTIFY_KEY) || '0', 10) || 0;
@@ -778,25 +840,35 @@
         if (c && c.url && (now - c.t) < DL_URL_TTL_MS) return c.url;
       }
     } catch (e) {}
-    try {
-      var r = await httpReq('post', {
-        url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
-        headers: {
-          'Cookie': WEB_COOKIE,
-          'Referer': WEB_REFERER,
-          'User-Agent': WEB_UA,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ fids: [String(fid)] }),
-        timeout: HTTP_TIMEOUT_MS
-      });
-      var j = safeJson(r.body);
-      var url = j && j.data && j.data[0] && j.data[0].download_url;
-      if (!url) return null;
-      if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
-      storeWrite(DL_URL_PREFIX + String(fid), JSON.stringify({ url: url, t: now }));
-      return url;
-    } catch (e) { return null; }
+    // Two attempts: if the first fails but the response rotated
+    // __puus (stale pasted Cookie), retry once with the fresh value
+    // so playback self-heals without re-pasting the Cookie.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var r = await httpReq('post', {
+          url: WEB_API + '/1/clouddrive/file/download?pr=ucpro&fr=pc',
+          headers: {
+            'Cookie': WEB_COOKIE,
+            'Referer': WEB_REFERER,
+            'User-Agent': WEB_UA,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ fids: [String(fid)] }),
+          timeout: HTTP_TIMEOUT_MS
+        });
+        var rotated = capturePuusRotation(r.headers);
+        var j = safeJson(r.body);
+        var url = j && j.data && j.data[0] && j.data[0].download_url;
+        if (url) {
+          if (url.indexOf('https://') === 0) url = 'http://' + url.slice(8);
+          storeWrite(DL_URL_PREFIX + String(fid), JSON.stringify({ url: url, t: now }));
+          return url;
+        }
+        if (!rotated) return null;
+        // __puus just rotated; loop to retry with the fresh Cookie.
+      } catch (e) { return null; }
+    }
+    return null;
   }
 
   // ---------- listing cache ----------
@@ -1274,8 +1346,19 @@
       }
     }
     if (argCookie && typeof argCookie === 'string' && argCookie.trim()) {
-      WEB_COOKIE = argCookie.trim(); argHasCookie = true;
-      storeWrite(WEB_COOKIE_KEY, WEB_COOKIE);
+      argHasCookie = true;
+      var seedFp = cookieFingerprint(argCookie.trim());
+      if (!WEB_COOKIE || storeRead(WEB_COOKIE_SEED_KEY) !== seedFp) {
+        // First run, or the user pasted a fresh Cookie: reseed the
+        // effective Cookie from the argument. When the argument is
+        // unchanged, keep the stored effective Cookie instead — it
+        // carries __puus rotations captured from API responses, and
+        // overwriting it with the static argument would go stale
+        // at the next rotation.
+        WEB_COOKIE = argCookie.trim();
+        storeWrite(WEB_COOKIE_KEY, WEB_COOKIE);
+        storeWrite(WEB_COOKIE_SEED_KEY, seedFp);
+      }
     }
     // Device id priority:
     // 1. 3rd part of the password "<access>|<refresh>|<device_id>" (explicit
