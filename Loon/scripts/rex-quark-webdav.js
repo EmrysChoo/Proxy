@@ -1,5 +1,10 @@
 // rex-quark-webdav.js
-// Version: 2.11.15 (2026-12-13)
+// Version: 2.11.16 (2026-12-17)
+//   2.11.16 - Quark now reports an expired TV access token as
+//           errno 11001 ("Access Token无效"), not 10001. The
+//           refresh-and-retry check only knew 10001/0, so the
+//           token never refreshed and every listing 500'd.
+//           Match 11001 and any token-invalid error_info too.
 //   2.11.15 - Concurrent sub-fetch for original-quality proxy
 //           (TVBox-style). Captures showed file/download and the
 //           first 1MB chunk succeeding, but the 10MB fetch for
@@ -691,9 +696,10 @@
       timeout: HTTP_TIMEOUT_MS
     });
     var j = safeJson(r.body);
-    if (j && j.status === -1 && (j.errno === 10001 || j.errno === 0)) {
-      // Token expired: refresh once and retry. (errno 10001 = token invalid;
-      // some responses use errno 0 with status -1 for the same condition.)
+    if (j && j.status === -1 && (j.errno === 10001 || j.errno === 11001 || j.errno === 0 ||
+        /token/i.test(String(j.error_info || '')))) {
+      // Token expired: refresh once and retry. (errno 10001/11001 = token
+      // invalid; some responses use errno 0 with status -1 for the same.)
       if (isRetry) throw authError();
       var ok = await tvRefresh();
       if (!ok) throw authError();
