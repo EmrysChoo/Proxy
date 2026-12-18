@@ -1,5 +1,16 @@
 // rex-quark-webdav.js
-// Version: 2.11.16 (2026-12-17)
+// Version: 2.11.17 (2026-12-18)
+//   2.11.17 - The plugin-argument TV token overwrote the stored
+//           (refreshed) tokens on EVERY request, so after a
+//           successful refresh the next request reset to the
+//           stale argument pair, hit errno 11001 again, and
+//           kept prompting "TV token expired" even though
+//           playback worked. Seed from the argument / Rex
+//           password only when its fingerprint changes (same
+//           pattern as the web Cookie), refresh proactively
+//           when the access token nears expiry, and fix the
+//           expired-token wording to point at the plugin
+//           settings instead of the Rex password.
 //   2.11.16 - Quark now reports an expired TV access token as
 //           errno 11001 ("Access Token无效"), not 10001. The
 //           refresh-and-retry check only knew 10001/0, so the
@@ -333,6 +344,8 @@
   var DL_URL_TTL_MS = 5 * 60 * 1000;           // download-URL cache TTL (5 min; the signed URL lives much longer)
   var TV_AT_KEY = 'qv:tv:at';                 // TV access token
   var TV_RT_KEY = 'qv:tv:rt';                 // TV refresh token
+  var TV_SEED_KEY = 'qv:tv:seed';             // fingerprint of the argument TV token last seeded from
+  var TV_PW_SEED_KEY = 'qv:tv:pwseed';        // fingerprint of the Rex-password TV token last seeded from
   var TV_DEV_KEY = 'qv:tv:dev';               // TV device id (random, per install)
   var WEB_COOKIE_KEY = 'qv:web:cookie';       // Quark web Cookie (for fast playback)
   var WEB_COOKIE_SEED_KEY = 'qv:web:cookie:seed'; // fingerprint of the argument Cookie last seeded from
@@ -594,6 +607,17 @@
     for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
     return String(h) + ':' + s.length;
   }
+  // Expiry (ms) from a JWT access token's exp claim, or 0 if unknown.
+  function jwtExpMs(token) {
+    try {
+      var seg = String(token || '').split('.')[1];
+      if (!seg) return 0;
+      seg = seg.replace(/-/g, '+').replace(/_/g, '/');
+      while (seg.length % 4) seg += '=';
+      var payload = JSON.parse(b64decode(seg));
+      return payload && payload.exp ? payload.exp * 1000 : 0;
+    } catch (e) { return 0; }
+  }
   // Merge a rotated __puus from response Set-Cookie headers into
   // WEB_COOKIE and persist it. Returns true if the value changed.
   function capturePuusRotation(headers) {
@@ -629,7 +653,7 @@
       var last = parseInt(storeRead(NOTIFY_KEY) || '0', 10) || 0;
       if (Date.now() - last < NOTIFY_THROTTLE_MS) return;
       storeWrite(NOTIFY_KEY, String(Date.now()));
-      $notification.post('Quark WebDAV', 'TV 登录已过期', '请重新扫码登录，把新的 token 粘贴到 Rex 的 WebDAV 密码里。');
+      $notification.post('夸克网盘Rex挂载', 'TV 登录已过期', '请重新扫码登录，把新的 token 粘贴到 Loon 插件设置的 TV Token 里。');
     } catch (e) {}
   }
 
@@ -1407,9 +1431,21 @@
       var at0 = (tp[0] || '').trim();
       var rt0 = (tp[1] || '').trim();
       if (at0 && rt0) {
-        TV_AT = at0; TV_RT = rt0; argHasTv = true;
-        storeWrite(TV_AT_KEY, at0);
-        storeWrite(TV_RT_KEY, rt0);
+        argHasTv = true;
+        var tvSeedFp = cookieFingerprint(at0 + '|' + rt0);
+        var tvSeed = storeRead(TV_SEED_KEY);
+        if (!TV_AT || !TV_RT || (tvSeed && tvSeed !== tvSeedFp)) {
+          // No stored pair, or the user pasted a fresh token: reseed.
+          // When the argument is unchanged, keep the stored pair —
+          // it carries refreshes, and overwriting it with the static
+          // argument would resurrect the expired token every request.
+          // (No seed record yet but a stored pair exists: that pair
+          // came from refreshes, so trust it over the argument.)
+          TV_AT = at0; TV_RT = rt0;
+          storeWrite(TV_AT_KEY, at0);
+          storeWrite(TV_RT_KEY, rt0);
+        }
+        if (tvSeed !== tvSeedFp) storeWrite(TV_SEED_KEY, tvSeedFp);
       }
     }
     if (argCookie && typeof argCookie === 'string' && argCookie.trim()) {
@@ -1446,10 +1482,15 @@
       var parts = authPw.split('|');
       var at = (parts[0] || '').trim();
       var rt = (parts[1] || '').trim();
-      if (!argHasTv && at && rt && (at !== TV_AT || rt !== TV_RT)) {
-        TV_AT = at; TV_RT = rt;
-        storeWrite(TV_AT_KEY, at);
-        storeWrite(TV_RT_KEY, rt);
+      if (!argHasTv && at && rt) {
+        var pwSeedFp = cookieFingerprint(at + '|' + rt);
+        var pwSeed = storeRead(TV_PW_SEED_KEY);
+        if (!TV_AT || !TV_RT || (pwSeed && pwSeed !== pwSeedFp)) {
+          TV_AT = at; TV_RT = rt;
+          storeWrite(TV_AT_KEY, at);
+          storeWrite(TV_RT_KEY, rt);
+        }
+        if (pwSeed !== pwSeedFp) storeWrite(TV_PW_SEED_KEY, pwSeedFp);
       }
       for (var pi = 2; pi < parts.length; pi++) {
         var seg = (parts[pi] || '').trim();
@@ -1478,9 +1519,15 @@
     }
 
     if (!TV_AT || !TV_RT) {
-      fail(401, 'No Quark TV token. In Rex, set the WebDAV password to the TV token "<access_token>|<refresh_token>" (scan the QR code with the Quark App to get one).', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
+      fail(401, 'No Quark TV token. Paste the TV token "<access_token>|<refresh_token>" into the Loon plugin settings (scan the QR code with the Quark App to get one).', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
       return;
     }
+
+    // Refresh ahead of expiry so the refresh token never sits unused
+    // past its own lifetime. Failure is fine: the request path still
+    // refreshes on errno 11001 and reports honestly if that fails.
+    var atExp = jwtExpMs(TV_AT);
+    if (atExp && atExp - Date.now() < 24 * 60 * 60 * 1000) await tvRefresh();
 
     if (method === 'PROPFIND') {
       var depthRaw = headerValue($request.headers, 'depth');
@@ -1502,7 +1549,7 @@
   handle().catch(function (e) {
     if (e && e.isAuth) {
       notifyOnce401();
-      fail(401, 'Quark TV token expired. Please scan the QR code again with the Quark App and update the WebDAV password in Rex with the new token.', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
+      fail(401, 'Quark TV token expired. Please scan the QR code again with the Quark App and paste the new token into the Loon plugin settings.', { 'WWW-Authenticate': 'Basic realm="Quark WebDAV"' });
     } else {
       fail(500, 'WebDAV error: ' + (e && e.message ? e.message : 'unknown'));
     }
